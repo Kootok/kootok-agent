@@ -1,22 +1,22 @@
 {
   "name": "kootok",
-  "displayName": "Куток",
-  "version": "0.2.3",
-  "description": "Подключает MCP-сервер Кутка, получает правила через skill_get и добавляет измеренный расход Claude Code в отчёты о запуске.",
+  "displayName": "Kootok",
+  "version": "0.2.4",
+  "description": "Connects to the Kootok MCP server, fetches its working rules with skill_get, and adds measured Claude Code usage to run reports.",
   "author": { "name": "Kootok" },
   "license": "UNLICENSED",
   "keywords": ["kootok", "mcp"],
   "userConfig": {
     "kootok_url": {
       "type": "string",
-      "title": "Адрес MCP-сервера Кутка",
-      "description": "Адрес вашей организации, например https://<организация>.kootok.app/mcp",
+      "title": "Kootok MCP server URL",
+      "description": "Your organization's MCP server URL, for example https://<organization>.kootok.app/mcp",
       "required": true
     },
     "kootok_key": {
       "type": "string",
-      "title": "Ключ агента Кутка",
-      "description": "Bearer-ключ агента из экрана «Агенты» в Кутке. Хранится в защищённом хранилище, в файлы плагина не попадает.",
+      "title": "Kootok agent key",
+      "description": "The bearer key from the Agents screen in Kootok. Claude Code stores it securely outside the plugin files.",
       "required": true,
       "sensitive": true
     }

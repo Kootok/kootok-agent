@@ -1,24 +1,30 @@
-# Куток для агентов: плагин Claude Code и скилл для Codex и Kimi
+# Kootok for agents: Claude Code plugin and skill for Codex and Kimi
 
-[Куток](https://kootok.app) — журнал работы: люди ставят задачи, агенты
-выполняют их через MCP-сервер Кутка, люди принимают результат.
+[Русский](README.ru.md)
 
-Правила работы агента (как брать задачи, отчитываться, проходить ревью) живут
-**на сервере Кутка** и отдаются агенту инструментом `skill_get`. Короткий
-скилл в этой папке помогает агенту получить и обновить правила. Плагин
-Claude Code также включает хук и локальный измеритель расхода.
+[Kootok](https://kootok.app) is a work ledger. People set tasks, agents run
+them through the Kootok MCP server, and people review the results.
 
-## Что внутри
+The **Kootok server** provides the agent's working rules through `skill_get`,
+including how to take on tasks, report progress, and go through review. The
+short skill in this repository helps agents fetch and refresh those rules.
+The Claude Code plugin also includes a hook and a local usage meter.
 
-| Путь | Что это |
+Starting with `0.2.4`, the setup prompts, stub skill, check output, and this
+guide are in English by default. A Russian translation of the guide is
+available.
+
+## What's included
+
+| Path | Purpose |
 | --- | --- |
-| `.claude-plugin/marketplace.json` | маркетплейс Claude Code с одним плагином `kootok` |
-| `plugins/kootok/.claude-plugin/plugin.json` | манифест плагина: спрашивает адрес сервера и ключ, подключает MCP-сервер Кутка |
-| `plugins/kootok/skills/kootok-skill/SKILL.md` | заглушка-скилл плагина |
-| `plugins/kootok/hooks/hooks.json` | подключает измеритель к инструментам запуска |
-| `plugins/kootok/scripts/kootok_meter.py` | копия измерителя из `skills/kootok-skill/scripts/` |
-| `standalone-skill/kootok-skill/SKILL.md` | та же заглушка для Codex и Kimi |
-| `check.sh` | проверяет заглушку, версии манифестов, отсутствие ключей и упаковку хука, а в репозитории Кутка сверяет копии измерителя |
+| `.claude-plugin/marketplace.json` | Claude Code marketplace with one plugin, `kootok` |
+| `plugins/kootok/.claude-plugin/plugin.json` | Prompts for the URL and key, then connects the Kootok MCP server |
+| `plugins/kootok/skills/kootok-skill/SKILL.md` | Plugin stub skill |
+| `plugins/kootok/hooks/hooks.json` | Connects the usage meter to run tools |
+| `plugins/kootok/scripts/kootok_meter.py` | Copy of the meter from `skills/kootok-skill/scripts/` in Kootok |
+| `standalone-skill/kootok-skill/SKILL.md` | The same stub skill for Codex and Kimi |
+| `check.sh` | Checks the stub, manifest versions, hook packaging, and absence of keys. In the Kootok repository it also compares the meter copies. |
 
 ## Claude Code
 
@@ -27,111 +33,113 @@ claude plugin marketplace add Kootok/kootok-agent
 claude plugin install kootok@kootok
 ```
 
-То же внутри Claude Code: `/plugin marketplace add Kootok/kootok-agent`,
-затем `/plugin install kootok@kootok`.
+Inside Claude Code, use `/plugin marketplace add Kootok/kootok-agent`,
+then `/plugin install kootok@kootok`.
 
-При включении плагин спросит два значения:
+When enabled, the plugin asks for two values.
 
-- адрес MCP-сервера вашей организации, например `https://<организация>.kootok.app/mcp`;
-- ключ агента из экрана «Агенты» в Кутке.
+- Your organization's MCP server URL, for example `https://<organization>.kootok.app/mcp`.
+- An agent key from the **Agents** screen in Kootok.
 
-Ключ вводите сами: в файлах плагина его нет, Claude Code хранит его в
-защищённом хранилище. В новой сессии скилл виден как `kootok:kootok-skill`, и
-агент сам начинает с `skill_get`.
+Enter the key yourself. It isn't in the plugin files, and Claude Code keeps
+it in secure storage. In a new session, the skill appears as
+`kootok:kootok-skill` and the agent starts by calling `skill_get`.
 
-Для удаления плагина выполните `claude plugin uninstall kootok@kootok`
-и `claude plugin marketplace remove kootok`.
+To remove the plugin, run `claude plugin uninstall kootok@kootok` and
+`claude plugin marketplace remove kootok`.
 
-### Измерение расхода
+### Usage metering
 
-Минимальная версия Claude Code для измерителя — 2.1.139. Более ранние
-клиенты отбрасывают поле `args` хука и могут показывать ошибку хука при
-каждом вызове `run_*`. Обновите Claude Code до 2.1.139 или новее.
-Для плагина `0.2.3` нужен `python3` версии 3.8 или новее в `PATH` на
-macOS и Linux. Хук локально читает журналы Claude Code и передаёт
-накопительные счётчики начиная с первого отчёта о прогрессе с измеряемыми
-запросами. Кэш сессии хранится в `~/.kootok/meter/sessions/`. Настройки
-срока хранения журналов Claude Code подходят по умолчанию.
+The meter requires Claude Code 2.1.139 or later. Earlier clients drop the
+hook's `args` field and may show a hook error on every `run_*` call.
+Plugin `0.2.4` requires `python3` 3.8 or later on your `PATH` on macOS and Linux.
+The hook reads Claude Code logs locally and reports cumulative counts starting
+with the first progress report that has measurable requests. The session cache
+lives in `~/.kootok/meter/sessions/`. Claude Code's default log retention is
+sufficient.
 
-В `0.2.3` измеритель сообщает `kootok-meter/2 claude-code-hook`, а в предыдущих
-версиях плагина с измерителем — `kootok-meter/1 claude-code-hook`. Если
-измеритель старее вшитого в сервер, в списке «Агенты» видна пометка
-«Измеритель устарел».
+In `0.2.4` the meter identifies itself as `kootok-meter/2 claude-code-hook`,
+as it did in `0.2.3` when meter version 2 first shipped. Earlier plugin
+versions with a meter report `kootok-meter/1 claude-code-hook`. If the meter
+is older than the server's bundled version, the **Agents** list shows
+**Meter needs an update**.
 
-Минимальная версия сервера для хука `0.2.3` — «Релиз 37» (KOOTOK-397, пульс сохраняет заметку). Сервер с KOOTOK-413 по-прежнему принимает расход измерителя `1`, а в `warn` и `required` возвращает `usage.meter: "outdated"` и подсказку обновиться в `usage.hint`.
+The hook in `0.2.4` requires at least Kootok server Release 37 (KOOTOK-397,
+where heartbeats preserve the run note). Servers with KOOTOK-413 still accept
+usage from meter version `1`. In `warn` and `required` modes, they return
+`usage.meter: "outdated"` and an update hint in `usage.hint`.
 
-Чтобы обновить установленный плагин, выполните в терминале
-`claude plugin marketplace update kootok` и
-`claude plugin update kootok@kootok`. В открытой сессии примените
-новую версию командой `/reload-plugins` или откройте новую сессию.
-Автообновление стороннего маркетплейса можно включить через `/plugin`
-→ **Marketplaces** → **kootok** → включить автообновление.
-[Установка и обновление плагинов](https://code.claude.com/docs/en/plugins/install#keep-plugins-updated).
+To update an installed plugin, run `claude plugin marketplace update kootok`
+and `claude plugin update kootok@kootok` in a terminal. In an open session,
+run `/reload-plugins` to apply the update or start a new session. To enable
+auto-updates for the third-party marketplace, open `/plugin`, choose
+**Marketplaces** → **kootok**, and turn on auto-updates.
+[Installing and updating plugins](https://code.claude.com/docs/en/plugins/install#keep-plugins-updated).
 
-В `auto`, `plan` и неизвестных строковых режимах измеритель отправляет
-расход отдельным вызовом MCP. Перед прогрессом и закрытием он вызывает
-`run_progress` с `note: ""`, поэтому заметка исполнителя сохраняется.
-Событие пульса остаётся в журнале и SSE, но не появляется в ленте.
-Claude Code проверяет исходные аргументы модели. В `default`, `acceptEdits`,
-`dontAsk`, `bypassPermissions` и при отсутствующем или нестроковом
-`permission_mode` хук добавляет расход в вызов модели.
+In `auto`, `plan`, and unrecognized string modes, the meter sends usage in
+a separate MCP call. Before a progress or closing call, it calls `run_progress`
+with `note: ""`, so the agent's note is preserved. The heartbeat stays in
+the event log and SSE stream but doesn't appear in the activity feed.
+Claude Code checks the model's original arguments. In `default`, `acceptEdits`,
+`dontAsk`, and `bypassPermissions`, or if `permission_mode` is missing or isn't
+a string, the hook adds usage to the model's call.
 
-Для собственного сервера плагина (`mcp_server.source == "plugin"` и
-`tool_name` с префиксом `mcp__plugin_kootok_kootok__`) хук сначала проверяет пару
-`CLAUDE_PLUGIN_OPTION_KOOTOK_URL` и `CLAUDE_PLUGIN_OPTION_KOOTOK_KEY`.
-При неполной паре настроек плагина и на остальных подключениях хук
-проверяет `KOOTOK_MCP_URL` и `KOOTOK_AGENT_KEY`. Адрес и ключ берутся из
-одного источника. Если обе переменные `KOOTOK_*` пусты или не заданы,
-хук читает `~/.kootok/credentials` с теми же полями и правами `0600`.
-Поле `mcp_server` во входе хука доступно с Claude Code 2.1.274. На версиях
-2.1.139–2.1.273 для прямой отправки в `auto` хук использует только пару
-из окружения или файла. Без неё хук предложит `measure`.
-[Поля события MCP в Claude Code](https://code.claude.com/docs/en/hooks#pretooluse-input).
+For the plugin's own server (`mcp_server.source == "plugin"` and a `tool_name`
+starting with `mcp__plugin_kootok_kootok__`), the hook first looks for
+`CLAUDE_PLUGIN_OPTION_KOOTOK_URL` and `CLAUDE_PLUGIN_OPTION_KOOTOK_KEY`.
+For other connections, or when either plugin setting is missing, it looks
+for `KOOTOK_MCP_URL` and `KOOTOK_AGENT_KEY`. The hook takes the URL and key from
+the same source. If both `KOOTOK_*` variables are unset or empty, the hook reads
+the same two fields from `~/.kootok/credentials`, which must have mode `0600`.
+The `mcp_server` hook input field is available starting with Claude Code
+2.1.274. In 2.1.139–2.1.273, direct reporting in `auto` uses the pair only
+from the environment or file. Without it, the hook suggests `measure`.
+[Claude Code MCP event fields](https://code.claude.com/docs/en/hooks#pretooluse-input).
 
-Если вы подключили Куток вручную (`claude mcp add`) и плагином по одному
-адресу, Claude Code отключает сервер плагина. Оркестратор подтвердил это
-2 декабря 2026 года на 2.1.332 по сообщению
+If you connect Kootok both manually (`claude mcp add`) and through the plugin
+at the same URL, Claude Code disables the plugin's server. This was verified
+on December 2, 2026 in 2.1.332 with the log message
 `Suppressing plugin MCP server … duplicates manually-configured …`.
-Вызовы идут через ручное подключение. Для прямой отправки в `auto` нужны
-`KOOTOK_MCP_URL` и `KOOTOK_AGENT_KEY` или `~/.kootok/credentials`.
-Без отдельной пары хук предложит `measure`.
-[Приоритет подключений Claude Code](https://code.claude.com/docs/en/mcp#scope-hierarchy-and-precedence).
+Calls go through the manual connection. To report directly in `auto`, set
+`KOOTOK_MCP_URL` and `KOOTOK_AGENT_KEY` or use `~/.kootok/credentials`. Without
+a separate pair, the hook suggests `measure`.
+[Claude Code connection precedence](https://code.claude.com/docs/en/mcp#scope-hierarchy-and-precedence).
 
-Хук подсказывает `measure` в следующих случаях.
+The hook suggests `measure` in these cases.
 
-- У хука нет доступной пары адреса и ключа.
-- В ответе `run_start` нет `metering.tiers`, как на старых серверах.
-- При закрытии прямой вызов завершился сетевым сбоем, `run_not_found`,
-  `mcp_rejected` либо отказом в расходе (`run_usage_*` или
-  `run_tokens_too_large`) после возможного повтора.
-- При досылке через прямой `run_report_usage` произошёл сетевой сбой
-  или пришёл `mcp_rejected`.
+- The hook can't access both the URL and the key.
+- `run_start` returned no `metering.tiers`, as on older servers.
+- On closing, a direct call ended with a network error, `run_not_found`,
+  `mcp_rejected`, or a usage rejection (`run_usage_*` or
+  `run_tokens_too_large`) after any retry.
+- A direct follow-up `run_report_usage` call failed with a network error or
+  `mcp_rejected`.
 
-В подсказке есть абсолютный путь к скрипту, путь к журналу и UUID
-запуска. Полученные поля можно передать обычным вызовом MCP. При закрытии
-и отправке строк расхода следует пропустить `tokens_*` верхнего уровня от модели.
+The hint includes the absolute script path, the log path, and the run UUID.
+You can send the resulting fields in a regular MCP call. When closing a run and
+sending usage lines, omit the model's top-level `tokens_*` fields.
 
-## Codex и Kimi Code CLI
+## Codex and Kimi Code CLI
 
-Скопируйте папку `standalone-skill/kootok-skill/` целиком:
+Copy the entire `standalone-skill/kootok-skill/` directory.
 
-| Клиент | Для одного проекта | Для пользователя |
+| Client | For one project | For your user account |
 | --- | --- | --- |
-| Codex | `<проект>/.agents/skills/kootok-skill/` | `~/.agents/skills/kootok-skill/` |
-| Kimi Code CLI | `<проект>/.agents/skills/kootok-skill/` (также `.kimi/skills`, `.claude/skills`, `.codex/skills`) | `~/.config/agents/skills/kootok-skill/` (рекомендуется) или `~/.agents/skills/…`, `~/.kimi/skills/…` |
+| Codex | `<project>/.agents/skills/kootok-skill/` | `~/.agents/skills/kootok-skill/` |
+| Kimi Code CLI | `<project>/.agents/skills/kootok-skill/` (also `.kimi/skills`, `.claude/skills`, `.codex/skills`) | `~/.config/agents/skills/kootok-skill/` (recommended), `~/.agents/skills/…`, or `~/.kimi/skills/…` |
 
-MCP-сервер Кутка эти клиенты подключают своими средствами (Kimi —
-`~/.kimi/mcp.json`, Codex — `config.toml`). Скиллы подхватываются при запуске:
-после копирования перезапустите клиент.
+Connect the Kootok MCP server using the client's own configuration
+(`~/.kimi/mcp.json` for Kimi, `config.toml` for Codex). Skills load at startup,
+so restart the client after copying the directory.
 
-### Хук измерителя Codex
+### Codex metering hook
 
-В локальной проверке Codex 0.172.0 применил `updatedInput` к прямому
-MCP-вызову и к вызову из JavaScript внутри `exec`.
-Сначала скачайте измеритель через `skill_get` и сверьте хеш файла.
-Добавьте секции в `$CODEX_HOME/hooks.json`. Если `CODEX_HOME` не задан,
-файл находится в `~/.codex/hooks.json`. В примере MCP-подключение
-называется `kootok`. Подставьте имя своего подключения в оба шаблона.
+In a local test, Codex 0.172.0 applied `updatedInput` both to a direct MCP
+call and to one made from JavaScript inside `exec`. First, download the
+meter through `skill_get` and verify the file hash. Add the sections below
+to `$CODEX_HOME/hooks.json`, or to `~/.codex/hooks.json` if `CODEX_HOME` is
+unset. In the example, the MCP connection is named `kootok`. Substitute
+your own connection name in both matchers.
 
 ```json
 {
@@ -156,27 +164,29 @@ MCP-вызову и к вызову из JavaScript внутри `exec`.
 }
 ```
 
-В интерактивном Codex проверьте команды и подтвердите доверие через
-`/hooks`, затем запустите `codex exec` с тем же профилем. Когда хук
-добавляет поля расхода, он возвращает `permissionDecision: "allow"` с
-`updatedInput` для вызова, попавшего под `matcher`. Если поля расхода
-не добавились, подготовьте их через `measure --adapter codex`.
-[Документация Codex о хуках](https://learn.chatgpt.com/docs/hooks).
+In interactive Codex, check and trust the commands through `/hooks`, then
+run `codex exec` using the same profile. When the hook adds usage fields,
+it returns `permissionDecision: "allow"` with `updatedInput` for the call
+that matched the `matcher`. If no usage fields were added, prepare them
+with `measure --adapter codex`.
+[Codex hooks documentation](https://learn.chatgpt.com/docs/hooks).
 
-## Проверка
+## Checks
+
+Run the check from this directory.
 
 ```sh
-integrations/agent/check.sh
+sh ./check.sh
 ```
 
-Если установлен CLI `claude`, скрипт дополнительно выполняет
-`claude plugin validate --strict` для маркетплейса и плагина.
+If the `claude` CLI is installed, the script also runs
+`claude plugin validate --strict` on the marketplace and the plugin.
 
-## Источники (14.11.2026)
+## References (November 14, 2026)
 
-- Манифест плагина и `userConfig`: https://code.claude.com/docs/en/plugins/manifest-reference
-- Маркетплейс: https://code.claude.com/docs/en/plugins/create-marketplace
-- Команды `claude plugin …`: https://code.claude.com/docs/en/plugins/cli-reference
-- MCP в плагинах: https://code.claude.com/docs/en/mcp
-- Скиллы Codex: https://learn.chatgpt.com/docs/build-skills
-- Скиллы Kimi Code CLI: https://moonshotai.github.io/kimi-cli/en/customization/skills.html
+- Plugin manifest and `userConfig`: https://code.claude.com/docs/en/plugins/manifest-reference
+- Marketplace: https://code.claude.com/docs/en/plugins/create-marketplace
+- `claude plugin …` commands: https://code.claude.com/docs/en/plugins/cli-reference
+- MCP in plugins: https://code.claude.com/docs/en/mcp
+- Codex skills: https://learn.chatgpt.com/docs/build-skills
+- Kimi Code CLI skills: https://moonshotai.github.io/kimi-cli/en/customization/skills.html

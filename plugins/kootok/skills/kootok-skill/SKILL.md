@@ -1,20 +1,20 @@
 ---
 name: kootok-skill
-description: "Работа через Куток (Kootok MCP): задачи, запуски, приёмка. Применять, когда подключён MCP-сервер Кутка и пользователь поручает выполнять или учитывать работу. Это заглушка: правила отдаёт сервер."
+description: "Work through Kootok MCP on tasks, runs, and review. Use when Kootok MCP is connected and the user asks you to do or track work. This is a stub. The server provides the working rules."
 ---
 
-# Работа через Куток (заглушка)
+# Working through Kootok (stub skill)
 
-Здесь нет правил: они живут на сервере Кутка и меняются с его версией.
+The working rules live on the Kootok server and change with its version.
 
-1. В начале работы вызови инструмент `skill_get` у MCP-сервера Кутка без
-   аргументов и следуй ответу сервера. Ответ сервера главнее этого файла и
-   любой локальной копии скилла.
-2. Версию из ответа `skill_get` (поле `version`) передавай в необязательном
-   поле `skill_version` у `run_start` и `run_progress`.
-3. Если в ответе есть `skill {outdated: true}` или версия в `instructions`
-   сервера отличается от прочитанной, сразу перечитай `skill_get`. Перечитывай
-   скилл и после уплотнения контекста.
-4. Если инструмента `skill_get` нет, сервер старше этой возможности: работай по
-   инструментам, которые видишь, и не выдумывай правил.
-5. Ключ доступа (bearer) никуда не копируй: ни в сообщения, ни в Git, ни в файлы.
+1. When you start work, call Kootok's `skill_get` MCP tool with no arguments
+   and follow its response. The server's response takes precedence over this
+   file and any local copy of the skill.
+2. Pass `version` from the `skill_get` response in the optional `skill_version`
+   field of `run_start` and `run_progress`.
+3. If a response includes `skill {outdated: true}` or the skill version in the
+   server's `instructions` differs from the one you read, call `skill_get` again
+   immediately. Refresh the skill after context compaction too.
+4. If `skill_get` is unavailable, the server predates it. Work with the tools
+   you can see and don't invent rules.
+5. Never copy the bearer key into messages, Git, or files.

@@ -1,13 +1,13 @@
 {
   "name": "kootok",
-  "description": "Подключение агента Claude Code к Кутку: заглушка-скилл и шаблон MCP-сервера. Правила отдаёт сервер.",
+  "description": "Connect Claude Code to Kootok with a stub skill and an MCP server template. The server provides the working rules.",
   "owner": { "name": "Kootok" },
   "plugins": [
     {
       "name": "kootok",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "source": "./plugins/kootok",
-      "description": "Заглушка-скилл «работай через Куток, начни с skill_get» и шаблон подключения MCP-сервера организации."
+      "description": "Connect to your organization's Kootok MCP server and fetch its working rules with skill_get."
     }
   ]
 }

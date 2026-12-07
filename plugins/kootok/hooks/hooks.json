@@ -1,0 +1,58 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__.*__run_(progress|finish|fail|report_usage)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-c",
+              "import sys\nif sys.path[:1] == ['']:\n    del sys.path[0]\nimport os\ntry:\n    with open(os.devnull, 'wb') as discard:\n        os.dup2(discard.fileno(), 2)\n    import runpy, signal, tempfile\n    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))\n    path = sys.argv[1]\n    sys.argv = [path, 'hook']\n    with tempfile.TemporaryFile() as output, os.fdopen(os.dup(1), 'wb') as stdout:\n        os.dup2(output.fileno(), 1)\n        try:\n            runpy.run_path(path, run_name='__main__')\n        except SystemExit as error:\n            if error.code is not None and (not isinstance(error.code, int) or error.code != 0):\n                raise\n        sys.stdout.flush()\n        output.seek(0)\n        stdout.write(output.read())\nexcept BaseException:\n    pass\nos._exit(0)",
+              "${CLAUDE_PLUGIN_ROOT}/scripts/kootok_meter.py"
+            ],
+            "onFailure": "continue",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__.*__run_[a-z][a-z0-9_]*$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-c",
+              "import sys\nif sys.path[:1] == ['']:\n    del sys.path[0]\nimport os\ntry:\n    with open(os.devnull, 'wb') as discard:\n        os.dup2(discard.fileno(), 2)\n    import runpy, signal, tempfile\n    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))\n    path = sys.argv[1]\n    sys.argv = [path, 'hook']\n    with tempfile.TemporaryFile() as output, os.fdopen(os.dup(1), 'wb') as stdout:\n        os.dup2(output.fileno(), 1)\n        try:\n            runpy.run_path(path, run_name='__main__')\n        except SystemExit as error:\n            if error.code is not None and (not isinstance(error.code, int) or error.code != 0):\n                raise\n        sys.stdout.flush()\n        output.seek(0)\n        stdout.write(output.read())\nexcept BaseException:\n    pass\nos._exit(0)",
+              "${CLAUDE_PLUGIN_ROOT}/scripts/kootok_meter.py"
+            ],
+            "onFailure": "continue",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "mcp__.*__run_[a-z][a-z0-9_]*$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "-c",
+              "import sys\nif sys.path[:1] == ['']:\n    del sys.path[0]\nimport os\ntry:\n    with open(os.devnull, 'wb') as discard:\n        os.dup2(discard.fileno(), 2)\n    import runpy, signal, tempfile\n    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))\n    path = sys.argv[1]\n    sys.argv = [path, 'hook']\n    with tempfile.TemporaryFile() as output, os.fdopen(os.dup(1), 'wb') as stdout:\n        os.dup2(output.fileno(), 1)\n        try:\n            runpy.run_path(path, run_name='__main__')\n        except SystemExit as error:\n            if error.code is not None and (not isinstance(error.code, int) or error.code != 0):\n                raise\n        sys.stdout.flush()\n        output.seek(0)\n        stdout.write(output.read())\nexcept BaseException:\n    pass\nos._exit(0)",
+              "${CLAUDE_PLUGIN_ROOT}/scripts/kootok_meter.py"
+            ],
+            "onFailure": "continue",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

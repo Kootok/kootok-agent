@@ -1,8 +1,8 @@
 {
   "name": "kootok",
   "displayName": "Куток",
-  "version": "0.1.0",
-  "description": "Заглушка-скилл для работы через Куток и шаблон подключения MCP-сервера. Правил не содержит: их отдаёт сервер через skill_get.",
+  "version": "0.2.3",
+  "description": "Подключает MCP-сервер Кутка, получает правила через skill_get и добавляет измеренный расход Claude Code в отчёты о запуске.",
   "author": { "name": "Kootok" },
   "license": "UNLICENSED",
   "keywords": ["kootok", "mcp"],

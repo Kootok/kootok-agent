@@ -5,6 +5,7 @@
   "plugins": [
     {
       "name": "kootok",
+      "version": "0.2.3",
       "source": "./plugins/kootok",
       "description": "Заглушка-скилл «работай через Куток, начни с skill_get» и шаблон подключения MCP-сервера организации."
     }

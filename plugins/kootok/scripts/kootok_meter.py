@@ -14,6 +14,7 @@ from itertools import chain
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shlex
 import signal
@@ -29,7 +30,9 @@ from urllib.parse import urlsplit
 METER_VERSION = 2
 STATE_VERSION = 4
 BOUNDARY_TIMEOUT = 1.5
-PROGRESS_INTERVAL = 300
+PROGRESS_INTERVAL = 200
+PULSE_TIMEOUT = 30
+PULSE_RETRY_PAUSES = (10, 30)
 MAX_TOKENS = 10**12
 MAX_LINES = 200
 LOG_MAX_BYTES = 128 * 1024
@@ -2370,7 +2373,8 @@ class CodexExec:
             args["workspace_id"] = self.workspace
         for attempt in range(2 if retry_conflict else 1):
             try:
-                result = mcp_tool(self.credentials, "run_progress", dict(args, **(payload or {})))
+                result = mcp_tool(self.credentials, "run_progress", dict(args, **(payload or {})),
+                                  timeout=PULSE_TIMEOUT)
             except MeterError as error:
                 if not payload or not USAGE_ERROR.fullmatch(str(error)):
                     raise
@@ -2404,7 +2408,7 @@ class CodexExec:
                     self.confirm_usage(payload, accepted)
                 return result, [] if accepted.get("rejected") else batch
         # Отказ в строках не оставляет живой запуск без пульса.
-        return mcp_tool(self.credentials, "run_progress", args), []
+        return mcp_tool(self.credentials, "run_progress", args, timeout=PULSE_TIMEOUT), []
 
     def confirm_usage(self, payload, result):
         session = journal_identity(self.transcript, "codex")
@@ -2412,6 +2416,7 @@ class CodexExec:
             meter.confirm_usage(self.run, payload, result)
 
     def checkpoint(self, final=False):
+        self.pulse_unavailable = False
         try:
             self.fetch_metering()
         except Exception:
@@ -2427,6 +2432,7 @@ class CodexExec:
             try:
                 result, sent = self.pulse(payload, retry_conflict=final, sent_keys=sent_keys)
             except MeterError as error:
+                self.pulse_unavailable = str(error) == "mcp_unavailable"
                 log_meter(str(error))
                 return False
             except (OSError, ValueError, KeyError):
@@ -2495,21 +2501,36 @@ class CodexExec:
             self.fetch_metering()
         except Exception:
             log_meter("meter_checkpoint_failed")
+        due = None
+        retries = 0
         while True:
             interval = PROGRESS_INTERVAL
             threshold = stall_after(self.metering)
             if self.credentials and threshold:
-                interval = min(interval, max(1, threshold // 2))
+                interval = min(interval, max(1, threshold // 3))
+            if due is None:
+                due = time.monotonic() + interval * random.uniform(0.5, 1.0)
             try:
-                child.wait(timeout=interval)
+                child.wait(timeout=max(0, due - time.monotonic()))
                 break
             except subprocess.TimeoutExpired:
+                if retries == 0:
+                    slot = time.monotonic()
                 if self.checkpoint():
                     self.interrupted = self.interrupted or signal.SIGTERM
                     child.terminate()
                     child.wait()
                     self.credentials = None
                     break
+                next_slot = slot + interval
+                now = time.monotonic()
+                if (self.pulse_unavailable and retries < len(PULSE_RETRY_PAUSES)
+                        and now + PULSE_RETRY_PAUSES[retries] < next_slot):
+                    due = now + PULSE_RETRY_PAUSES[retries]
+                    retries += 1
+                else:
+                    due = max(next_slot, now)
+                    retries = 0
         for reader in readers:
             reader.join()
         if child.returncode < 0:

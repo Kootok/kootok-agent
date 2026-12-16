@@ -50,21 +50,28 @@ To remove the plugin, run `claude plugin uninstall kootok@kootok` and
 
 ### Usage metering
 
+In `0.2.5`, the `kootok_meter.py exec` wrapper sends heartbeats at intervals
+of at most one third of the stall threshold (200 seconds for a 600-second
+threshold), measured from the start of each scheduled attempt, with a
+randomized first interval. It waits up to 30 seconds for a response and
+retries up to twice if the server is unavailable, after pauses of 10 and
+30 seconds. The Claude Code hook's heartbeat behavior is unchanged.
+
 The meter requires Claude Code 2.1.139 or later. Earlier clients drop the
 hook's `args` field and may show a hook error on every `run_*` call.
-Plugin `0.2.4` requires `python3` 3.8 or later on your `PATH` on macOS and Linux.
+Plugin `0.2.5` requires `python3` 3.8 or later on your `PATH` on macOS and Linux.
 The hook reads Claude Code logs locally and reports cumulative counts starting
 with the first progress report that has measurable requests. The session cache
 lives in `~/.kootok/meter/sessions/`. Claude Code's default log retention is
 sufficient.
 
-In `0.2.4` the meter identifies itself as `kootok-meter/2 claude-code-hook`,
+In `0.2.5` the meter identifies itself as `kootok-meter/2 claude-code-hook`,
 as it did in `0.2.3` when meter version 2 first shipped. Earlier plugin
 versions with a meter report `kootok-meter/1 claude-code-hook`. If the meter
 is older than the server's bundled version, the **Agents** list shows
 **Meter needs an update**.
 
-The hook in `0.2.4` requires at least Kootok server Release 37 (KOOTOK-397,
+The hook in `0.2.5` requires at least Kootok server Release 37 (KOOTOK-397,
 where heartbeats preserve the run note). Servers with KOOTOK-413 still accept
 usage from meter version `1`. In `warn` and `required` modes, they return
 `usage.meter: "outdated"` and an update hint in `usage.hint`.

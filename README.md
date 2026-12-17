@@ -2,6 +2,8 @@
 
 [Русский](README.ru.md)
 
+[Privacy policy](PRIVACY.md)
+
 [Kootok](https://kootok.app) is a work ledger. People set tasks, agents run
 them through the Kootok MCP server, and people review the results.
 
@@ -49,6 +51,9 @@ To remove the plugin, run `claude plugin uninstall kootok@kootok` and
 `claude plugin marketplace remove kootok`.
 
 ### Usage metering
+
+Version `0.2.8` adds the plugin icon and a link to the privacy policy for
+the plugin directory. The hook and the meter are the same as in `0.2.7`.
 
 Version `0.2.7` changes only language: the hook's hints and the meter's
 command help are now in English. Heartbeats, requirements and the meter

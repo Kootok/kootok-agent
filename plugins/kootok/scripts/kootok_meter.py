@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Измерение расхода Кутка по журналам Claude Code, Codex и Antigravity (Python 3.8+)."""
+"""Measure Kootok usage from Claude Code, Codex, and Antigravity logs (Python 3.8+)."""
 
 import argparse
 from collections import defaultdict
@@ -57,12 +57,12 @@ CLOSED_ERRORS = {"run_already_finished", "run_not_found", "run_stalled"}
 USAGE_ERROR = re.compile(r"run_usage_[a-z0-9_]{1,48}|run_tokens_too_large")
 ERROR_PREFIX = re.compile(r"^(?:Error:\s*)?(?:MCP error -?\d+:\s*)?")
 STATE_ACCESS_ERRORS = {errno.EACCES, errno.EPERM, errno.EROFS}
-# Файловое состояние одного вызова в режиме без записи.
+# File state for one invocation in stateless mode.
 _MEMORY_STATE = ContextVar("memory_state", default=None)
 
 
 class MeterError(Exception):
-    """Диагностика без текста журнала и секретов."""
+    """Diagnostic without transcript text or secrets."""
 
     def __init__(self, code, *, confirmed_usage_lines=()):
         super().__init__(code)
@@ -150,7 +150,7 @@ def write_json(path, data):
 
 
 def tool_reply(value):
-    """Результат MCP бывает объектом, JSON-строкой или одним текстовым блоком."""
+    """An MCP result can be an object, a JSON string, or a single text block."""
     failed = False
     for _ in range(6):
         if isinstance(value, str):
@@ -257,7 +257,7 @@ def usage_counts(usage):
     values = (usage.get("input_tokens"), usage.get("output_tokens"), read, creation, five, hour)
     if any(type(value) is not int or not 0 <= value <= MAX_TOKENS for value in values):
         return None
-    # В прежних журналах Anthropic без разбивки запись использовала тариф 5 мин.
+    # Older Anthropic logs without a breakdown used the 5-minute cache write rate.
     if "cache_creation_input_tokens" in usage:
         if cache and five + hour != creation:
             return None
@@ -312,7 +312,7 @@ def valid_state_directory(info):
 def state_directory(path, *, explicit):
     try:
         private_mkdir(path)
-        # lstat проверяет права и владельца, даже когда каталог нельзя открыть на чтение.
+        # lstat checks permissions and ownership even if the directory cannot be opened for reading.
         if explicit and not valid_state_directory(path.lstat()):
             raise MeterError("kootok_home_invalid")
         fd = (None if not explicit and path.is_symlink()
@@ -336,7 +336,7 @@ def ensure_state_root():
     try:
         with state_directory(root.parent, explicit=explicit) as home_fd, \
                 state_directory(root, explicit=explicit) as root_fd:
-            # Проверяем запись до chmod, чтобы каталог 0500 остался только для чтения.
+            # Check writability before chmod so a 0500 directory stays read-only.
             directories = (root.parent, root) if explicit else (root,)
             for directory in directories:
                 with tempfile.NamedTemporaryFile(dir=directory, prefix=".meter-probe-"):
@@ -490,7 +490,7 @@ def progress_rejection_path(run):
 
 
 def claim_close_retry_hint(run):
-    # У запуска могут быть несколько сессий с независимыми блокировками.
+    # A run can have several sessions with independent locks.
     path = run_dir(run) / "close-retry-hinted"
     private_mkdir(path.parent)
     try:
@@ -527,8 +527,8 @@ def merge_counts(old, new):
 
 
 def merge_confirmation(observations, key, observation):
-    # [время ответа, требует подтверждения]. При совпадении времени
-    # неполнота имеет приоритет.
+    # [response time, requires confirmation]. If times match,
+    # the incomplete state takes precedence.
     previous = observations.get(key)
     if previous is None or observation > previous:
         observations[key] = observation
@@ -699,7 +699,7 @@ def locked_session(session, transcript, adapter="claude-code", *, prepared=False
             published, rebuild = None, True
         if published is None:
             try:
-                # Копия назначений в кэше сессии. Версия 1 хранила только её.
+                # Copy of assignments in the session cache. Version 1 only stored this copy.
                 published = decode_published(obj(state).get("published"))
                 rebuild = rebuild or published is not None
             except MeterError as error:
@@ -707,8 +707,8 @@ def locked_session(session, transcript, adapter="claude-code", *, prepared=False
                 rebuild = True
         meter = SESSION_TYPES[adapter](session, transcript, state, published)
         if rebuild and published is None:
-            # Без копии нельзя установить ключи уже отправленных ответов.
-            # Возобновляем с дней, которые не пересекаются со старым расходом.
+            # Without a copy, we cannot identify keys for responses already reported.
+            # Resume from days that do not overlap previously reported usage.
             meter.scan()
             cached = obj(obj(state).get("responses"))
             days = (row["day"] for row in chain(cached.values(), meter.responses.values())
@@ -766,7 +766,7 @@ class MeterSession:
         self.state["published"] = ledger
 
     def scan(self, boundary=None):
-        """Дочитывает только завершённые строки. Граница может появиться уже после PreToolUse."""
+        """Read only complete lines. The boundary may appear after PreToolUse."""
         deadline = time.monotonic() + BOUNDARY_TIMEOUT
         paths = dict(self.journals())
         paths.update((key, Path(stream["path"])) for key, stream in self.streams.items() if key not in paths)
@@ -786,7 +786,7 @@ class MeterSession:
         if stream.get("replaced"):
             return
         try:
-            # O_NONBLOCK позволяет проверить тип до чтения, в том числе при подмене файла именованным каналом.
+            # O_NONBLOCK lets us check the file type before reading, even if a named pipe replaces it.
             with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as file:
                 info = os.fstat(file.fileno())
                 if not stat.S_ISREG(info.st_mode):
@@ -893,7 +893,7 @@ class MeterSession:
         code = read_json(progress_rejection_path(run), state=True).get("code")
         if isinstance(code, str) and USAGE_ERROR.fullmatch(code):
             return True
-        # При медленном чтении или пропущенном хуке код остаётся в журнале Claude.
+        # If a read is slow or a hook was missed, the code remains in the Claude transcript.
         for call in self.calls.values():
             if call.get("run") == run and call.get("server") == server and call.get("operation") == "progress":
                 if remember_progress_rejection(run, call.get("result", {})):
@@ -901,7 +901,7 @@ class MeterSession:
         return False
 
     def owner_chains(self):
-        """Идём по родителям, найденным по toolUseId. Не привязываем сироту к главному потоку."""
+        """Follow parents found by toolUseId. Leave orphans unbound to the main thread."""
         parents = {}
         for key, stream in self.streams.items():
             call = self.calls.get(stream.get("parent_tool"))
@@ -943,7 +943,7 @@ class MeterSession:
                     yield completion, "close", run
             elif operation == "progress" and result.get("ok"):
                 yield result_point, "heartbeat", run
-        # В новой сессии отсчёт продолженного запуска начинается с первого обращения к нему.
+        # In a new session, usage for a continued run starts with its first reference.
         first_calls = {}
         for call in self.calls.values():
             run = call.get("run")
@@ -1034,7 +1034,7 @@ class MeterSession:
                 continue
             relevant = True
             if previous and previous["run"] != owner:
-                # После перепривязки и при потерянной строке сохраняем прежний запуск и ключ.
+                # Keep the original run and key after rebinding or when a line is missing.
                 if key in owners or row is None:
                     complete = False
                 if previous["run"] != run:
@@ -1159,7 +1159,7 @@ class MeterSession:
                     continue
                 rows = reported
             elif not meta["server"]:
-                # Для журнала без run_start есть только UUID и строки своей сессии.
+                # A transcript without run_start provides only the UUID and rows from its own session.
                 submitted = {parsed[0] for row in reported
                              if row.get("source") == self.source and (parsed := reported_line(row, meta.get("start_day")))}
             observation = [self.usage_result_at(call), needs_confirmation]
@@ -1218,8 +1218,8 @@ class MeterSession:
         sent = defaultdict(lambda: [0] * len(LINE_COUNTERS))
         for row in previous:
             add_response(sent[line_key(self.source, *row["dimension"])], row["counts"])
-        # Отправленный ключ мог сохраниться даже без подтверждения. Считаем
-        # его в нижней границе и лимите вместе с подтверждёнными ключами.
+        # A submitted key may have been stored without confirmation. Count it
+        # toward the lower bound and limit along with confirmed keys.
         totals = confirmed.copy()
         for key, counts in sent.items():
             totals[key] = merge_counts(totals.get(key), counts)
@@ -1233,7 +1233,7 @@ class MeterSession:
             if lower_counts(counts, totals.get(key)):
                 return False
             totals[key] = counts
-            # Равенство с нижней границей не означает полноту на сервере.
+            # Matching the lower bound does not imply completeness on the server.
             repeat = repeat_floor and key not in sent_keys and (needs_confirmation or counts != measured)
             if counts != floor or repeat:
                 candidates.append(line_with_counts(line, counts) if counts != measured else line)
@@ -1268,7 +1268,7 @@ class MeterSession:
                     usage_complete=complete and len(candidates) <= limit)
 
     def receipt(self, run, payload):
-        """Квитанция CLI содержит контрольные суммы только обработанных префиксов."""
+        """The CLI receipt contains checksums only for processed prefixes."""
         if _MEMORY_STATE.get() is not None:
             return
         journals = []
@@ -1309,13 +1309,13 @@ class ClaudeSession(MeterSession):
     def report_payload(self, run, operation, **options):
         root = run_dir(run)
         sources = root / "claude-sources"
-        # Копия Claude Code меняет sessionId, но сохраняет пару message.id и
-        # requestId. Первый подготовленный отчёт закрепляет пару за источником.
-        # Общая блокировка запуска покрывает выбор и запись; файлы соседних
-        # сессий читаются без их блокировок и заменяются атомарно.
+        # A Claude Code fork changes sessionId but keeps the message.id and
+        # requestId pair. The first prepared report assigns the pair to its source.
+        # The shared run lock covers selection and writes. Other sessions' files
+        # are read without their locks and replaced atomically.
         with session_lock(root / "claude-publish", prepared=True):
             indexed = {path.stem for path in state_files(sources, "*.json")}
-            # Метаданные запуска позволяют учесть отчёты прежнего измерителя.
+            # Run metadata lets us account for reports from older meters.
             known = indexed | {path.stem for path in state_files(root, "*.json")}
             copied = set()
             for other in known - {self.session}:
@@ -1390,7 +1390,7 @@ class ClaudeSession(MeterSession):
             call = self.calls.get(short_text(part.get("tool_use_id")))
             if not call or call["point"][1] != key or not call.get("operation"):
                 continue
-            # mcpMeta и toolUseResult относятся ко всей строке, а не к отдельному блоку.
+            # mcpMeta and toolUseResult belong to the whole line, regardless of the block.
             values = [part.get("content")]
             if len(results) == 1:
                 values.insert(0, meta)
@@ -1424,7 +1424,7 @@ class ExternalSession(MeterSession):
                 or any(obj(span).get("run") not in (None, run)
                        for span in obj(self.state.get("delegations")).values())):
             raise MeterError("session_owner_conflict")
-        # Объявление не участвует в поиске меток в первых строках журнала.
+        # Skip the declaration when looking for markers in the first transcript lines.
         stream["declared_owner"] = run
 
     def point(self, key, stream, when, index=-1):
@@ -1518,7 +1518,7 @@ class CodexSession(ExternalSession):
         stored_path = obj(state).get("transcript")
         if isinstance(stored_path, str) and stored_path != str(transcript):
             try:
-                # Хук может передать разрешённый путь, а CLI ищет по CODEX_HOME.
+                # The hook can supply the resolved path. The CLI searches under CODEX_HOME.
                 if transcript.samefile(stored_path):
                     state = dict(state, transcript=str(transcript))
             except OSError:
@@ -1652,7 +1652,7 @@ class CodexSession(ExternalSession):
         self.answer(stream, point, when, stream.get("model"), [whole - cached, output, cached, 0, 0], prompt)
 
     def start_ready(self, call):
-        # Codex может дописать token_count уже после function_call_output.
+        # Codex may append token_count after function_call_output.
         return "usage_point" in call
 
     def closing_answer_pending(self, run, cutoff=None):
@@ -1736,7 +1736,7 @@ class AntigravitySession(ExternalSession):
             result = accepted_result(call["operation"], call.get("run"), value)
             if result:
                 matches.append((tool, result))
-        # Параллельные ответы иногда записаны не в порядке вызовов.
+        # Parallel replies are sometimes logged out of call order.
         if len(matches) == 1:
             tool, result = matches[0]
             self.tool_result(self.calls[tool], result, point)
@@ -1779,8 +1779,8 @@ def identify_run(meter, run, server):
 
 
 def direct_usage_payload(meter, run, operation, bounds):
-    # Отдельный вызов передаёт строки. Верхние счётчики старого сервера
-    # остаются доступны через исходный вызов модели или measure.
+    # A separate call sends rows. Top-level counters for older servers
+    # are still available through the original model call or measure.
     if meter.runs[run]["tiers"] is None:
         return None
     payload = meter.report_payload(run, operation, codex_receipts=read_codex_receipts(run), **bounds)
@@ -1788,7 +1788,7 @@ def direct_usage_payload(meter, run, operation, bounds):
         return None
     if operation not in CLOSE or payload != {"usage_complete": False}:
         return payload
-    # Без строки прогресс не отмечает источник частичным. Повторяем принятые значения.
+    # Without a row, progress does not mark the source as partial. Resend accepted values.
     confirmed, _, _ = meter.confirmed_usage(run)
     for key, counts in confirmed.items():
         source, model, tier, day = json.loads(key)
@@ -1810,12 +1810,12 @@ def hook_context(message, phase="PreToolUse"):
 def measure_context(run, transcript):
     script = shlex.quote(str(Path(__file__).resolve()))
     journal = shlex.quote(transcript)
-    return hook_context(f"Измеритель не доставил расход. Выполни `python3 {script} measure --run {run} "
+    return hook_context(f"The meter could not report usage. Run `python3 {script} measure --run {run} "
                         f"--transcript {journal}` "
-                        "и передай полученные поля в `run_progress` для открытого запуска "
-                        "или в `run_report_usage` для закрытого. "
-                        "При закрытии и при отправке строк расхода не передавай `tokens_*` верхнего уровня от модели. "
-                        "Если сервер сначала сохранит верхние счётчики, он отклонит строки с `run_usage_already_reported`.")
+                        "and pass the resulting fields to `run_progress` for an open run "
+                        "or to `run_report_usage` for a closed run. "
+                        "Omit the model's top-level `tokens_*` when closing a run or sending usage rows. "
+                        "If the server stores the top-level counters first, it will reject the rows with `run_usage_already_reported`.")
 
 
 def deliver_hook_usage(session, transcript, run, operation, event, payload, meta):
@@ -1836,7 +1836,7 @@ def deliver_hook_usage(session, transcript, run, operation, event, payload, meta
     identifiers = {key: args[key] for key in ("run_id", "workspace_id", "executor_ref")
                    if isinstance(args.get(key), str)}
     if tool == "progress":
-        # Сервер запишет пульс, сохранив заметку исполнителя.
+        # The server records a heartbeat and keeps the executor's note.
         identifiers["note"] = ""
 
     for attempt in range(2):
@@ -1849,7 +1849,7 @@ def deliver_hook_usage(session, transcript, run, operation, event, payload, meta
         code = outcome.get("error") or outcome.get("rejected") or ""
         if code and not USAGE_ERROR.fullmatch(code):
             log_meter(code)
-            # Состояние запуска определяется ответом на вызов модели.
+            # The response to the model's call determines the run state.
             if operation != "progress" and (code not in CLOSED_ERRORS or (closing and code == "run_not_found")):
                 return measure_context(run, event_transcript)
             return None
@@ -1864,16 +1864,16 @@ def deliver_hook_usage(session, transcript, run, operation, event, payload, meta
                 log_meter(code)
             meter.confirm_usage(run, payload, outcome)
             if retry:
-                # Отказ откатил всю пачку. Повторяем её с нижней границей
-                # по каждому ключу, включая строки, которые не успели записаться.
+                # The rejection rolled back the whole batch. Retry with the lower bound
+                # for each key, including rows that were not yet written.
                 payload = dict(payload, usage_lines=meter.reconcile_supplied_lines(run, payload["usage_lines"]))
         if retry:
             continue
         if code and closing:
             return measure_context(run, event_transcript)
         if not code and tool == "report_usage":
-            return hook_context("Измеритель уже отправил расход отдельным вызовом `run_report_usage`. "
-                                "Отказ `run_usage_*` на вызов модели без строк расхода ожидаем.")
+            return hook_context("The meter already reported usage in a separate `run_report_usage` call. "
+                                "A `run_usage_*` rejection on the model's call without usage rows is expected.")
         return None
     return None
 
@@ -1912,8 +1912,8 @@ def handle_hook(event):
     if not streams:
         return None
     with locked_session(session, transcript, adapter) as meter:
-        # У Codex вызов может ещё не попасть в JSONL во время хука. Счётчик
-        # текущего ответа всё равно появится позже, после MCP.
+        # The Codex call may not be in the JSONL file when the hook runs. The counter
+        # for the current response will appear later, after the MCP call.
         meter.scan(tool_id if adapter == "claude-code" else None)
         call = meter.calls.get(tool_id)
         if call and (call["point"][1] not in streams or call.get("server") != server
@@ -1938,11 +1938,11 @@ def handle_hook(event):
                     log_meter("run_usage_invalid")
                     if adapter == "claude-code" and claim_close_retry_hint(run):
                         mode = event.get("permission_mode")
-                        step = "Хук пересоберёт строки с учётом подтверждённых счётчиков."
+                        step = "The hook will rebuild the usage rows using the confirmed counters."
                         if isinstance(mode, str) and mode not in LEGACY_MODES:
-                            step = ("Не повторяй устаревшие строки вручную. Убери их, если расход отправляет хук, "
-                                    "или подними уменьшившиеся счётчики до подтверждённых значений.")
-                        return hook_context(f"Подтверждённые счётчики сохранены. Повтори `run_{operation}` один раз. "
+                            step = ("Do not resend stale usage rows manually. Omit them if the hook reports usage, "
+                                    "or raise any reduced counters to their confirmed values.")
+                        return hook_context(f"Confirmed counters have been saved. Retry `run_{operation}` once. "
                                             + step, phase)
             return None
         if not identify_run(meter, run, server):
@@ -2039,7 +2039,7 @@ def find_transcript(run, agent=None):
             continue
         meter = ClaudeSession(path.stem, path)
         journals = (journal for _, journal in meter.journals() if journal.is_file())
-        # Быстрый фильтр. Только разбор связанных tool_use/result или первой метки подтверждает запуск.
+        # Fast filter. Only linked tool_use/result records or the first marker can confirm the run.
         needle = run.encode("ascii")
         for journal in journals:
             with journal.open("rb") as file:
@@ -2122,7 +2122,7 @@ def locate_journal(run, adapter, transcript):
         if not adapter:
             adapter = next((name for name in ("codex", "antigravity") if journal_identity(path, name)),
                            "claude-code")
-        # Явный путь transcript.jsonl тоже проверяем, чтобы не читать chunks и резервные корни.
+        # Check an explicit transcript.jsonl path too, to avoid reading chunks or backup roots.
         if adapter == "claude-code" and ".gemini" in path.parts and path.name == "transcript.jsonl":
             raise MeterError("invalid_transcript")
         path = main_transcript(path)[0] if adapter == "claude-code" else path
@@ -2181,13 +2181,13 @@ def mcp_credentials(*, use_plugin_options=False):
 
 
 def mcp_tool(credentials, name, args, *, timeout=15):
-    """Запрос измерителя к MCP Кутка без открытия сессии."""
+    """Send a Kootok MCP request from the meter without opening a session."""
     url, key = credentials
     body = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name=name, arguments=args))
     req = request.Request(url, json.dumps(body, allow_nan=False).encode("utf-8"),
                           {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
     req.add_unredirected_header("Authorization", "Bearer " + key)
-    # Локальный HTTP допустим только без отправки ключа через прокси.
+    # Allow local HTTP only if the key will not be sent through a proxy.
     open_request = request.build_opener(request.ProxyHandler({})).open if req.type == "http" else request.urlopen
     rpc = {}
     try:
@@ -2228,7 +2228,7 @@ def send_report(run, workspace, payload):
 
 
 def capture_output(source, target, hints, channel):
-    """Копирует поток байт в байт. Для поиска сессии достаточно коротких строк."""
+    """Copy the stream byte for byte. Only short lines are needed to find the session."""
     tail = b""
     discard = False
     with source:
@@ -2349,7 +2349,7 @@ class CodexExec:
             session = journal_identity(self.transcript, "codex") if self.transcript else "unidentified"
             source = "codex:" + session
             path = receipt_dir(self.run) / (source + ".json")
-            # Временный сбой не убирает ранее измеренную часть квитанции.
+            # A temporary failure preserves the part of the receipt already measured.
             previous = read_json(path)
             write_json(path, dict(previous, run_id=self.run, source=source, complete=False, usage_complete=False,
                                   reason=code))
@@ -2382,7 +2382,7 @@ class CodexExec:
                 if not error.confirmed_usage_lines:
                     break
                 self.usage_conflict = True
-                # Без сохранённого подтверждения не пересобираем отклонённую пачку.
+                # Rebuild a rejected batch only when confirmation has been saved.
                 try:
                     self.confirm_usage(payload, {"confirmed_usage_lines": error.confirmed_usage_lines})
                 except MeterError as confirmation_error:
@@ -2407,7 +2407,7 @@ class CodexExec:
                 if batch:
                     self.confirm_usage(payload, accepted)
                 return result, [] if accepted.get("rejected") else batch
-        # Отказ в строках не оставляет живой запуск без пульса.
+        # Send a heartbeat for a live run even when usage rows are rejected.
         return mcp_tool(self.credentials, "run_progress", args, timeout=PULSE_TIMEOUT), []
 
     def confirm_usage(self, payload, result):
@@ -2446,8 +2446,8 @@ class CodexExec:
                 return True
             if not final or len(sent) < MAX_LINES:
                 return False
-            # В этом финальном прогоне уже отправленные ключи не вытесняют
-            # следующие партии, даже если их отметка ещё частичная.
+            # In this final pass, already submitted keys do not displace subsequent
+            # batches, even if they are still marked as partial.
             sent_keys.update(line_key(*(row[field] for field in LINE_FIELDS)) for row in sent)
             first = False
 
@@ -2463,12 +2463,12 @@ class CodexExec:
                 self.interrupted = signum
                 if child is not None:
                     try:
-                        # Popen.wait может держать блокировку, которую берёт send_signal.
+                        # Popen.wait can hold a lock that send_signal acquires.
                         os.kill(child.pid, signum)
                     except ProcessLookupError:
                         pass
 
-        # nohup и фоновые команды должны сохранить SIG_IGN после exec.
+        # nohup and background commands must keep SIG_IGN after exec.
         handlers = {sig: signal.signal(sig, forward)
                     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
                     if signal.getsignal(sig) != signal.SIG_IGN}
@@ -2556,9 +2556,9 @@ def cli(argv):
             command.add_argument("--agent", required=True)
         else:
             command.add_argument("--adapter", choices=tuple(SESSION_TYPES))
-            command.add_argument("--metering", type=Path, help="JSON ответа run_start или model_prices_list")
+            command.add_argument("--metering", type=Path, help="JSON response from run_start or model_prices_list")
             command.add_argument("--own-session", action="store_true",
-                                 help="отнести журнал из --transcript к запуску (Codex или Antigravity)")
+                                 help="associate the log from --transcript with the run (Codex or Antigravity)")
         if name == "report":
             command.add_argument("--workspace")
     args = parser.parse_args(argv)
@@ -2665,7 +2665,7 @@ def main(argv=None):
         except OSError:
             log_meter("hook_io_error")
         except Exception:
-            # Любой сбой измерителя оставляет исходный MCP-вызов в силе.
+            # Let the original MCP call proceed after any meter failure.
             log_meter("hook_failed")
         return 0
     try:

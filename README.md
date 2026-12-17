@@ -50,6 +50,10 @@ To remove the plugin, run `claude plugin uninstall kootok@kootok` and
 
 ### Usage metering
 
+Version `0.2.7` changes only language: the hook's hints and the meter's
+command help are now in English. Heartbeats, requirements and the meter
+version are the same as in `0.2.5`. Version `0.2.6` was not published.
+
 In `0.2.5`, the `kootok_meter.py exec` wrapper sends heartbeats at intervals
 of at most one third of the stall threshold (200 seconds for a 600-second
 threshold), measured from the start of each scheduled attempt, with a

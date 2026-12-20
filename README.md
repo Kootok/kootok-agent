@@ -52,6 +52,12 @@ To remove the plugin, run `claude plugin uninstall kootok@kootok` and
 
 ### Usage metering
 
+Version `0.2.9` fixes the heartbeat interval of the `kootok_meter.py exec`
+wrapper. If the wrapper could not read the stall threshold at startup and
+the threshold turned out to be below 600 seconds, one heartbeat round still
+used the old interval. Now each round uses the current interval. The hook
+and the requirements are the same as in `0.2.8`.
+
 Version `0.2.8` adds the plugin icon and a link to the privacy policy for
 the plugin directory. The hook and the meter are the same as in `0.2.7`.
 

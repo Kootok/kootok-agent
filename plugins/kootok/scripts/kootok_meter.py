@@ -2491,6 +2491,12 @@ class CodexExec:
             for sig, previous in handlers.items():
                 signal.signal(sig, previous)
 
+    def pulse_interval(self):
+        threshold = stall_after(self.metering)
+        if self.credentials and threshold:
+            return min(PROGRESS_INTERVAL, max(1, threshold // 3))
+        return PROGRESS_INTERVAL
+
     def wait_child(self, child):
         stdout, stderr = sys.stdout.buffer, sys.stderr.buffer
         readers = [threading.Thread(target=capture_output, args=(pipe, target, self.hints, channel), daemon=True)
@@ -2501,15 +2507,9 @@ class CodexExec:
             self.fetch_metering()
         except Exception:
             log_meter("meter_checkpoint_failed")
-        due = None
+        due = time.monotonic() + self.pulse_interval() * random.uniform(0.5, 1.0)
         retries = 0
         while True:
-            interval = PROGRESS_INTERVAL
-            threshold = stall_after(self.metering)
-            if self.credentials and threshold:
-                interval = min(interval, max(1, threshold // 3))
-            if due is None:
-                due = time.monotonic() + interval * random.uniform(0.5, 1.0)
             try:
                 child.wait(timeout=max(0, due - time.monotonic()))
                 break
@@ -2522,7 +2522,7 @@ class CodexExec:
                     child.wait()
                     self.credentials = None
                     break
-                next_slot = slot + interval
+                next_slot = slot + self.pulse_interval()
                 now = time.monotonic()
                 if (self.pulse_unavailable and retries < len(PULSE_RETRY_PAUSES)
                         and now + PULSE_RETRY_PAUSES[retries] < next_slot):

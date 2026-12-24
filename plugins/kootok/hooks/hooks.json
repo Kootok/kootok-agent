@@ -20,7 +20,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "mcp__.*__run_[a-z][a-z0-9_]*$",
+        "matcher": ".*",
         "hooks": [
           {
             "type": "command",

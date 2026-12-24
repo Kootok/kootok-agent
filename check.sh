@@ -32,7 +32,7 @@ script = "scripts/kootok_meter.py"
 script_arg = "${CLAUDE_PLUGIN_ROOT}/" + script
 expected = {
     "PreToolUse": {"mcp__.*__run_(progress|finish|fail|report_usage)$"},
-    "PostToolUse": {"mcp__.*__run_[a-z][a-z0-9_]*$"},
+    "PostToolUse": {".*"},
     "PostToolUseFailure": {"mcp__.*__run_[a-z][a-z0-9_]*$"},
 }
 try:

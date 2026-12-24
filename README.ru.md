@@ -154,6 +154,27 @@ MCP-сервер Кутка эти клиенты подключают свои�
 `~/.kimi/mcp.json`, Codex — `config.toml`). Скиллы подхватываются при запуске:
 после копирования перезапустите клиент.
 
+### Codex без диалога
+
+Команда подключения Codex из раздела «Агенты» настраивает `http_headers`
+и сохраняет режим подтверждения клиента по умолчанию. Если `codex exec`
+сообщает `MCP tool call requires approval, but approval policy is never`,
+в Codex 0.172.0 и новее добавьте параметр, подставив имя своего подключения.
+
+```sh
+codex exec -c 'mcp_servers.kootok-org.default_tools_approval_mode="approve"' - < task.md
+```
+
+Для постоянной автоматизации добавьте `default_tools_approval_mode = "approve"`
+в существующий блок `[mcp_servers.kootok-org]` в `config.toml`. Включайте
+режим только для доверенного сервера. Его инструменты MCP, в том числе
+с правом записи, смогут работать без подтверждения.
+
+Обёртка `kootok_meter.py exec` удаляет `KOOTOK_AGENT_KEY` из окружения
+дочерней команды. Используйте команду из веба с `http_headers` или укажите
+в `--bearer-token-env-var` другую экспортированную переменную, например
+`KOOTOK_CODEX_TOKEN`.
+
 ### Хук измерителя Codex
 
 В локальной проверке Codex 0.172.0 применил `updatedInput` к прямому
@@ -192,6 +213,13 @@ MCP-вызову и к вызову из JavaScript внутри `exec`.
 `updatedInput` для вызова, попавшего под `matcher`. Если поля расхода
 не добавились, подготовьте их через `measure --adapter codex`.
 [Документация Codex о хуках](https://learn.chatgpt.com/docs/hooks).
+
+## Измерение расхода Antigravity
+
+Для `measure --adapter antigravity` сохраните `HOME`, под которым
+Antigravity пишет журналы в `~/.gemini/antigravity`. Явный путь к журналу
+из другого домашнего каталога даёт `invalid_transcript`. Чтобы хранить
+состояние измерителя отдельно, задайте абсолютный путь в `KOOTOK_HOME`.
 
 ## Проверка
 

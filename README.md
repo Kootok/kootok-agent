@@ -154,6 +154,28 @@ Connect the Kootok MCP server using the client's own configuration
 (`~/.kimi/mcp.json` for Kimi, `config.toml` for Codex). Skills load at startup,
 so restart the client after copying the directory.
 
+### Unattended Codex
+
+The Codex connection command in Kootok's **Agents** screen configures
+`http_headers` and keeps the client's default approval behavior. If
+`codex exec` reports `MCP tool call requires approval, but approval policy is
+never`, use the following option with Codex 0.172.0 or later. Substitute
+your own MCP connection name.
+
+```sh
+codex exec -c 'mcp_servers.kootok-org.default_tools_approval_mode="approve"' - < task.md
+```
+
+For persistent automation, add `default_tools_approval_mode = "approve"`
+to the existing `[mcp_servers.kootok-org]` table in `config.toml`. Use this
+only for a trusted server. Its MCP tools can run without confirmation,
+including tools that write data.
+
+The `kootok_meter.py exec` wrapper removes `KOOTOK_AGENT_KEY` from its
+child environment. Use the web connection command with `http_headers` or
+set `--bearer-token-env-var` to a separate exported variable, such as
+`KOOTOK_CODEX_TOKEN`.
+
 ### Codex metering hook
 
 In a local test, Codex 0.172.0 applied `updatedInput` both to a direct MCP
@@ -192,6 +214,13 @@ it returns `permissionDecision: "allow"` with `updatedInput` for the call
 that matched the `matcher`. If no usage fields were added, prepare them
 with `measure --adapter codex`.
 [Codex hooks documentation](https://learn.chatgpt.com/docs/hooks).
+
+## Antigravity metering
+
+For `measure --adapter antigravity`, keep the `HOME` where Antigravity
+writes `~/.gemini/antigravity`. An explicit transcript from another
+home returns `invalid_transcript`. Use an absolute `KOOTOK_HOME` path to
+store the meter's state separately.
 
 ## Checks
 

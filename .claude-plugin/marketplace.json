@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "kootok",
-      "version": "0.2.9",
+      "version": "0.2.10",
       "source": "./plugins/kootok",
       "description": "Connect to your organization's Kootok MCP server and fetch its working rules with skill_get."
     }

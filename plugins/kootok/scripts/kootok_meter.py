@@ -31,6 +31,8 @@ METER_VERSION = 2
 STATE_VERSION = 4
 BOUNDARY_TIMEOUT = 1.5
 PROGRESS_INTERVAL = 200
+HOOK_HEARTBEAT_INTERVAL = 180
+HOOK_HEARTBEAT_TIMEOUT = 4
 PULSE_TIMEOUT = 30
 PULSE_RETRY_PAUSES = (10, 30)
 MAX_TOKENS = 10**12
@@ -706,6 +708,8 @@ def locked_session(session, transcript, adapter="claude-code", *, prepared=False
                 log_meter(str(error))
                 rebuild = True
         meter = SESSION_TYPES[adapter](session, transcript, state, published)
+        before_state = (None if state is None or rebuild
+                        else json.dumps(meter.state, ensure_ascii=True, separators=(",", ":"), allow_nan=False))
         if rebuild and published is None:
             # Without a copy, we cannot identify keys for responses already reported.
             # Resume from days that do not overlap previously reported usage.
@@ -717,7 +721,10 @@ def locked_session(session, transcript, adapter="claude-code", *, prepared=False
         yield meter
         if rebuild or meter.published_dirty or published is not None:
             meter.persist_published(rebuild=rebuild)
-        write_json(path, meter.state)
+        if not getattr(meter, "skip_persist", False):
+            after_state = json.dumps(meter.state, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+            if before_state is None or rebuild or meter.published_dirty or after_state != before_state:
+                write_json(path, meter.state)
         for path, data in meter.receipts:
             write_json(path, data)
 
@@ -955,6 +962,9 @@ class MeterSession:
             first_calls[run] = min(point, first_calls.get(run, point))
         for run, point in first_calls.items():
             yield point, "start", run
+        for run in self.runs:
+            for when in hook_heartbeats(run):
+                yield [when, "", 0, 0], "heartbeat", run
 
     def ownership(self, cutoff, skip):
         chains = self.owner_chains()
@@ -1009,6 +1019,37 @@ class MeterSession:
                                          active_runs[0])
                             break
                 yield key, owner
+
+    def active_run(self, stream):
+        chains = self.owner_chains()
+        ancestors = chains.get(stream, [stream])
+        explicit = self.state["bindings"]
+        label = next((run for ancestor in ancestors
+                      if (run := explicit.get(ancestor) or stream_run_marker(obj(self.streams.get(ancestor))))), None)
+        live = defaultdict(dict)
+        closed = set()
+        unavailable = set()
+        for point, event, key in sorted(self.lifecycle()):
+            owner_stream = point[1]
+            if event == "start":
+                if key not in closed:
+                    live[owner_stream].setdefault(key, self.runs[key]["stage"])
+            elif event == "heartbeat" and key not in closed:
+                unavailable.discard(key)
+            elif event == "unavailable":
+                unavailable.add(key)
+            elif event == "close":
+                closed.add(key)
+                unavailable.discard(key)
+                for runs in live.values():
+                    runs.pop(key, None)
+        if label:
+            return label if label not in closed and label not in unavailable else None
+        for ancestor in ancestors:
+            active_runs = [run for run in reversed(live[ancestor]) if run not in closed and run not in unavailable]
+            if active_runs:
+                return next((run for run in active_runs if live[ancestor][run] != "service"), active_runs[0])
+        return None
 
     def snapshot(self, run, cutoff=None, skip=None, boundary_missing=False, copied=()):
         meta = self.runs[run]
@@ -1878,12 +1919,112 @@ def deliver_hook_usage(session, transcript, run, operation, event, payload, meta
     return None
 
 
+def hook_heartbeat_path(run):
+    return run_dir(run) / "heartbeat.json"
+
+
+def hook_heartbeats(run):
+    state = read_json(hook_heartbeat_path(run), state=True)
+    raw = state.get("heartbeats")
+    if not isinstance(raw, list):
+        return ()
+    return tuple(ts for item in raw if isinstance(item, str) and (ts := timestamp({"timestamp": item})))
+
+
+def record_hook_heartbeat(run, *, now=None, closed=False, confirmed_at=None):
+    if not run:
+        return
+    at = time.time() if now is None else now
+    path = hook_heartbeat_path(run)
+    previous = read_json(path, state=True)
+    data = {"at": at}
+    if closed or previous.get("closed") is True:
+        data["closed"] = True
+    beats = [item for item in previous.get("heartbeats", [])
+             if isinstance(item, str) and timestamp({"timestamp": item})]
+    if isinstance(confirmed_at, str) and (ts := timestamp({"timestamp": confirmed_at})):
+        if not beats or beats[-1] != ts:
+            beats.append(ts)
+        if len(beats) > 2000:
+            beats = beats[-2000:]
+    if beats:
+        data["heartbeats"] = beats
+    try:
+        write_json(path, data)
+    except (MeterError, OSError, ValueError):
+        pass
+
+
+def hook_heartbeat_due(run, now):
+    state = read_json(hook_heartbeat_path(run), state=True)
+    if state.get("closed") is True:
+        return False
+    last = state.get("at")
+    if isinstance(last, (int, float)) and not isinstance(last, bool) and now - last < HOOK_HEARTBEAT_INTERVAL:
+        return False
+    return True
+
+
+def send_hook_heartbeat(event):
+    try:
+        credentials = mcp_credentials(use_plugin_options=True)
+    except MeterError as error:
+        log_meter(str(error))
+        return None
+    if not credentials:
+        return None
+    transcript_raw = event.get("transcript_path")
+    session_raw = event.get("session_id")
+    if not isinstance(transcript_raw, str) or not transcript_raw or not isinstance(session_raw, str) or not session_raw:
+        return None
+    transcript = Path(transcript_raw).expanduser().absolute()
+    if journal_identity(transcript, "codex"):
+        return None
+    transcript, path_agent = main_transcript(transcript)
+    streams = hook_streams(event, path_agent)
+    if not streams:
+        return None
+    now = time.time()
+    run = None
+    with locked_session(session_raw, transcript, "claude-code") as meter:
+        meter.scan()
+        stream = next((key for key in streams if key in meter.streams), streams[0])
+        candidate = meter.active_run(stream)
+        if not candidate or not hook_heartbeat_due(candidate, now):
+            if not candidate and not meter.runs and not meter.state["bindings"] and not any(
+                    stream_run_marker(s) for s in meter.streams.values()):
+                meter.skip_persist = True
+            return None
+        record_hook_heartbeat(candidate, now=now)
+        run = candidate
+    try:
+        result = mcp_tool(credentials, "run_progress", {"run_id": run, "note": ""}, timeout=HOOK_HEARTBEAT_TIMEOUT)
+    except MeterError as error:
+        code = str(error)
+        if code in CLOSED_ERRORS:
+            record_hook_heartbeat(run, now=now, closed=True)
+        log_meter(code)
+    except Exception:
+        log_meter("hook_heartbeat_failed")
+    else:
+        accepted = accepted_result("progress", run, result)
+        if not accepted:
+            log_meter("mcp_rejected")
+        elif accepted.get("error") in CLOSED_ERRORS:
+            record_hook_heartbeat(run, now=now, closed=True)
+        elif accepted.get("ok"):
+            record_hook_heartbeat(run, now=now, confirmed_at=utc_now().isoformat(timespec="microseconds"))
+    return None
+
+
 def handle_hook(event):
+    phase = event.get("hook_event_name")
     match = TOOL.fullmatch(short_text(event.get("tool_name")))
     if not match:
+        if phase == "PostToolUse":
+            return send_hook_heartbeat(event)
         return None
     server, operation = match.groups()
-    phase = event.get("hook_event_name")
     post = phase in ("PostToolUse", "PostToolUseFailure")
     if not post and (phase != "PreToolUse" or operation not in MEASURE):
         return None
@@ -1926,24 +2067,30 @@ def handle_hook(event):
             meter.post(call, tool_id, stream, server, operation, run, result, at)
             if operation == "start" and call and call.get("run"):
                 remember_run(meter, call["run"])
-            elif run and identify_run(meter, run, server):
-                if operation == "progress":
-                    remember_progress_rejection(run, result, log_retry=True)
-                if operation in MEASURE:
-                    meter.confirm_usage(run, args, result, at=at)
-                    if call:
-                        meter.confirm_journal_usage(run, (call,))
-                if (operation in ("finish", "fail") and result.get("error") == "run_usage_invalid"
-                        and result.get("confirmed_usage_lines")):
-                    log_meter("run_usage_invalid")
-                    if adapter == "claude-code" and claim_close_retry_hint(run):
-                        mode = event.get("permission_mode")
-                        step = "The hook will rebuild the usage rows using the confirmed counters."
-                        if isinstance(mode, str) and mode not in LEGACY_MODES:
-                            step = ("Do not resend stale usage rows manually. Omit them if the hook reports usage, "
-                                    "or raise any reduced counters to their confirmed values.")
-                        return hook_context(f"Confirmed counters have been saved. Retry `run_{operation}` once. "
-                                            + step, phase)
+                record_hook_heartbeat(call["run"])
+            elif run:
+                if operation == "progress" and result.get("ok"):
+                    record_hook_heartbeat(run)
+                if (operation in CLOSE and result.get("ok")) or result.get("error") in CLOSED_ERRORS:
+                    record_hook_heartbeat(run, closed=True)
+                if identify_run(meter, run, server):
+                    if operation == "progress":
+                        remember_progress_rejection(run, result, log_retry=True)
+                    if operation in MEASURE:
+                        meter.confirm_usage(run, args, result, at=at)
+                        if call:
+                            meter.confirm_journal_usage(run, (call,))
+                    if (operation in ("finish", "fail") and result.get("error") == "run_usage_invalid"
+                            and result.get("confirmed_usage_lines")):
+                        log_meter("run_usage_invalid")
+                        if adapter == "claude-code" and claim_close_retry_hint(run):
+                            mode = event.get("permission_mode")
+                            step = "The hook will rebuild the usage rows using the confirmed counters."
+                            if isinstance(mode, str) and mode not in LEGACY_MODES:
+                                step = ("Do not resend stale usage rows manually. Omit them if the hook reports usage, "
+                                        "or raise any reduced counters to their confirmed values.")
+                            return hook_context(f"Confirmed counters have been saved. Retry `run_{operation}` once. "
+                                                + step, phase)
             return None
         if not identify_run(meter, run, server):
             return None

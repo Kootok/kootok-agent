@@ -28,7 +28,7 @@ from urllib import request
 from urllib.parse import urlsplit
 
 METER_VERSION = 2
-STATE_VERSION = 5
+STATE_VERSION = 6
 BOUNDARY_TIMEOUT = 1.5
 PROGRESS_INTERVAL = 200
 HOOK_HEARTBEAT_INTERVAL = 180
@@ -54,6 +54,37 @@ CODEX_OUTPUT_HEADER = re.compile(r"^Wall time: [^\n]*\nOutput:\s*")
 CODEX_INITIAL_USER_LIMIT = 16
 CODEX_CLIENT_BLOCKS = ("# AGENTS.md instructions", "<environment_context>",
                        "<user_instructions>", "<permissions instructions>")
+CLAUDE_SERVICE_PREFIXES = (
+    "<task-notification",
+    "<teammate-message",
+    "<bash-notification",
+    "<agent-notification",
+    "<background-task-notification",
+    "<system-reminder>",
+    "<command-name>",
+    "<command-message>",
+    "<command-args>",
+    "<local-command-",
+    "<bash-input>",
+    "<bash-stdout>",
+    "<bash-stderr>",
+    "<user-prompt-submit-hook>",
+    "This session is being continued from a previous conversation",
+)
+CODEX_SERVICE_PREFIXES = (
+    *CODEX_CLIENT_BLOCKS,
+    "<turn_aborted>",
+    "<subagent_notification",
+    "<INSTRUCTIONS>",
+    "<collaboration_mode>",
+    "<skills_instructions>",
+    "<compaction>",
+    "This session is being continued from a previous conversation",
+)
+ANTIGRAVITY_SERVICE_PREFIXES = (
+    "<SYSTEM_MESSAGE>",
+    "<system-reminder>",
+)
 TOOL = re.compile(r"mcp__(.+)__run_([a-z][a-z0-9_]*)")
 MEASURE = ("progress", "finish", "fail", "report_usage")
 CLOSE = ("finish", "fail", "abandon")
@@ -283,6 +314,49 @@ def prompt_marker(content):
     return next(iter(markers)) if len(markers) == 1 else None
 
 
+def has_human_content(content, service_prefixes, *, non_text_types=()):
+    if isinstance(content, str):
+        stripped = content.lstrip()
+        return bool(stripped) and not stripped.startswith(service_prefixes)
+    if not isinstance(content, list):
+        return False
+    for part in blocks(content):
+        kind = part.get("type")
+        if kind in non_text_types:
+            return True
+        if kind in ("text", "input_text"):
+            text = part.get("text")
+            if isinstance(text, str):
+                stripped = text.lstrip()
+                if stripped and not stripped.startswith(service_prefixes):
+                    return True
+    return False
+
+
+def claude_human_message(record, content, results):
+    if (results or record.get("isMeta") or record.get("isCompactSummary")
+            or record.get("isVisibleInTranscriptOnly")
+            or record.get("toolUseResult") is not None
+            or record.get("tool_use_result") is not None
+            or record.get("mcpMeta") is not None):
+        return False
+    return has_human_content(content, CLAUDE_SERVICE_PREFIXES, non_text_types=("image", "document"))
+
+
+def codex_human_content(content):
+    return has_human_content(content, CODEX_SERVICE_PREFIXES, non_text_types=("input_image", "image"))
+
+
+def antigravity_human_message(record):
+    if record.get("type") != "USER_INPUT":
+        return False
+    source = record.get("source")
+    if source is not None and source != "" and source != "USER_EXPLICIT":
+        return False
+    return has_human_content(record.get("content"), ANTIGRAVITY_SERVICE_PREFIXES,
+                             non_text_types=("image", "document"))
+
+
 def set_stream_marker(stream, markers):
     stream["marker"] = next(iter(markers)) if len(markers) == 1 else None
     if len(markers) > 1:
@@ -432,6 +506,8 @@ def valid_session(state):
     return (has_fields(state, transcript=str, **dict.fromkeys(SESSION_MAPS, dict))
             and all(has_fields(row, path=str, offset=int, clock=str) and row["offset"] >= 0
                     and (not row["offset"] or isinstance(row.get("tail"), str))
+                    and ("human_messages" not in row or isinstance(row["human_messages"], list)
+                         and all(isinstance(ts, str) and len(ts) == 32 for ts in row["human_messages"]))
                     for row in state["streams"].values())
             and all(has_fields(row, point=list) and valid_point(row["point"])
                     and ("result" not in row or isinstance(row["result"], dict))
@@ -1298,6 +1374,12 @@ class MeterSession:
                   and (not server or call.get("server") == server)]
         return min(starts, key=lambda call: call["point"]) if starts else None
 
+    @staticmethod
+    def record_human_message(stream, when):
+        messages = stream.setdefault("human_messages", [])
+        if not messages or messages[-1] != when:
+            messages.append(when)
+
     def run_start_timestamp(self, run):
         call = self.run_start_call(run)
         return call["point"][0] if call else None
@@ -1341,6 +1423,9 @@ class MeterSession:
                 if row and row["last"][1] == start_stream and row["last"][0] < start_ts:
                     if boundary_ts is None or row["last"][0] > boundary_ts:
                         boundary_ts = row["last"][0]
+        for ts in obj(self.streams.get(start_stream)).get("human_messages", ()):
+            if ts < start_ts and (boundary_ts is None or ts > boundary_ts):
+                boundary_ts = ts
         include_unowned = not meta.get("orchestrated")
         earliest_owned_ts = None
         unowned_epochs = []
@@ -1579,7 +1664,9 @@ class ClaudeSession(MeterSession):
         results = [part for part in blocks(content) if part.get("type") == "tool_result"]
         if not results and not stream.get("first_user") and not record.get("isMeta") and not record.get("isCompactSummary"):
             stream.update(first_user=True, marker=prompt_marker(content))
-        when = timestamp(record) if results else None
+        when = timestamp(record)
+        if when and claude_human_message(record, content, results):
+            self.record_human_message(stream, when)
         for index, part in enumerate(results):
             meta = obj(record.get("mcpMeta")) if len(results) == 1 else {}
             failed = part.get("is_error") or meta.get("isError") or meta.get("is_error")
@@ -1601,7 +1688,7 @@ class ClaudeSession(MeterSession):
 
 
 class ExternalSession(MeterSession):
-    state_version = 6
+    state_version = 7
     start_at_result = True
 
     def valid_state(self, state):
@@ -1686,6 +1773,8 @@ def json_value(value):
 def codex_user_content(record_type, payload):
     if record_type == "response_item" and payload.get("type") == "message" and payload.get("role") == "user":
         return payload.get("content")
+    if record_type == "event_msg" and payload.get("type") == "user_message":
+        return payload.get("message") or payload.get("text") or payload.get("content")
     if record_type == "event_msg" and payload.get("type") == "item_completed":
         item = obj(payload.get("item"))
         if item.get("type") in ("UserMessage", "user_message"):
@@ -1755,6 +1844,11 @@ class CodexSession(ExternalSession):
         item = obj(payload.get("item"))
         if not stream.get("marker_search_done"):
             self.read_marker(stream, kind, payload, item)
+        user_content = codex_user_content(kind, payload)
+        if user_content is not None and codex_human_content(user_content):
+            user_when = timestamp(record)
+            if user_when:
+                self.record_human_message(stream, user_when)
         if kind == "turn_context":
             stream["model"] = model_id(payload.get("model"))
             return
@@ -1895,6 +1989,8 @@ class AntigravitySession(ExternalSession):
         if not when:
             stream["lost"] = True
             return
+        if antigravity_human_message(record):
+            self.record_human_message(stream, when)
         point = self.point(key, stream, when)
         model = model_id(record.get("model"))
         if model:

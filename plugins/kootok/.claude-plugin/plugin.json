@@ -1,7 +1,7 @@
 {
   "name": "kootok",
   "displayName": "Kootok",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "description": "Connects to the Kootok MCP server, fetches its working rules with skill_get, and adds measured Claude Code usage to run reports.",
   "author": { "name": "Kootok" },
   "license": "UNLICENSED",

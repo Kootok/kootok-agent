@@ -28,13 +28,16 @@ from urllib import request
 from urllib.parse import urlsplit
 
 METER_VERSION = 2
-STATE_VERSION = 4
+STATE_VERSION = 5
 BOUNDARY_TIMEOUT = 1.5
 PROGRESS_INTERVAL = 200
 HOOK_HEARTBEAT_INTERVAL = 180
 HOOK_HEARTBEAT_TIMEOUT = 4
+HOOK_HEARTBEAT_BATCH = 3
+HOOK_HEARTBEAT_BUDGET = 10
 PULSE_TIMEOUT = 30
 PULSE_RETRY_PAUSES = (10, 30)
+RETROACTIVE_GRACE_SECONDS = 300
 MAX_TOKENS = 10**12
 MAX_LINES = 200
 LOG_MAX_BYTES = 128 * 1024
@@ -437,6 +440,8 @@ def valid_session(state):
                     and ("reported" not in row or isinstance(row["reported"], list)
                          and all(isinstance(line, dict) for line in row["reported"]))
                     and ("usage_complete" not in row or type(row["usage_complete"]) is bool)
+                    and ("quiet_until" not in row or row["quiet_until"] == ""
+                         or timestamp({"timestamp": row["quiet_until"]}) is not None)
                     for row in state["calls"].values())
             and all(has_fields(row, first=list, last=list, model=str, day=str, fast=bool, counts=list)
                     and valid_point(row["first"]) and valid_point(row["last"]) and valid_counts(row["counts"])
@@ -869,6 +874,14 @@ class MeterSession:
                         if (line := normalized_line(row, self.source, point[0][:10]))]
             if reported:
                 call.update(reported=reported, usage_complete=args.get("usage_complete") is not False)
+            if call["operation"] == "progress" and "quiet_until" in args:
+                raw = args.get("quiet_until")
+                if raw == "":
+                    call["quiet_until"] = ""
+                elif isinstance(raw, str):
+                    parsed = timestamp({"timestamp": raw})
+                    if parsed:
+                        call["quiet_until"] = parsed
 
     def record_result(self, call, result):
         if call.get("result"):
@@ -941,15 +954,16 @@ class MeterSession:
                 starts.add(run)
                 if not call["orchestrated"]:
                     if not self.start_at_result or self.start_ready(call):
-                        yield completion, "start", run
-                yield result_point, "heartbeat", run
+                        yield completion, "start", run, ""
+                yield result_point, "heartbeat", run, ""
             elif result.get("error") == "run_not_found":
-                yield result_point, "unavailable", run
+                yield result_point, "unavailable", run, ""
             elif result.get("error") in CLOSED_ERRORS or operation in CLOSE and result.get("ok"):
                 if not self.start_at_result or self.start_ready(call):
-                    yield completion, "close", run
+                    yield completion, "close", run, ""
             elif operation == "progress" and result.get("ok"):
-                yield result_point, "heartbeat", run
+                quiet = call.get("quiet_until")
+                yield result_point, "heartbeat", run, ("clear" if quiet == "" else quiet or "")
         # In a new session, usage for a continued run starts with its first reference.
         first_calls = {}
         for call in self.calls.values():
@@ -961,12 +975,12 @@ class MeterSession:
             point = call["point"]
             first_calls[run] = min(point, first_calls.get(run, point))
         for run, point in first_calls.items():
-            yield point, "start", run
+            yield point, "start", run, ""
         for run in self.runs:
             for when in hook_heartbeats(run):
-                yield [when, "", 0, 0], "heartbeat", run
+                yield [when, "", 0, 0], "heartbeat", run, ""
 
-    def ownership(self, cutoff, skip):
+    def ownership(self, cutoff, skip, stalled=None):
         chains = self.owner_chains()
         explicit = self.state["bindings"]
         labels = {key: next((label for ancestor in ancestors
@@ -976,8 +990,9 @@ class MeterSession:
         closed = set()
         unavailable = set()
         deadlines = {}
-        answers = ((row["first"], "answer", key) for key, row in self.responses.items())
-        for point, event, key in sorted(chain(self.lifecycle(), answers)):
+        quiet_deadlines = {}
+        answers = ((row["first"], "answer", key, "") for key, row in self.responses.items())
+        for point, event, key, extra in sorted(chain(self.lifecycle(), answers)):
             if cutoff is not None and point > cutoff:
                 break
             stream = point[1]
@@ -988,13 +1003,24 @@ class MeterSession:
                 unavailable.discard(key)
                 seconds = self.runs[key].get("stall_after_seconds")
                 if seconds is not None:
-                    deadlines[key] = datetime.fromisoformat(point[0]).timestamp() + seconds
+                    hb_at = datetime.fromisoformat(point[0]).timestamp()
+                    if extra == "clear":
+                        quiet_deadlines.pop(key, None)
+                    elif extra:
+                        quiet_deadlines[key] = datetime.fromisoformat(extra).timestamp()
+                    elif key in quiet_deadlines and hb_at > quiet_deadlines[key]:
+                        quiet_deadlines.pop(key, None)
+                    deadline = hb_at + seconds
+                    if key in quiet_deadlines:
+                        deadline = max(deadline, quiet_deadlines[key])
+                    deadlines[key] = deadline
             elif event == "unavailable":
                 unavailable.add(key)
             elif event == "close":
                 closed.add(key)
                 unavailable.discard(key)
                 deadlines.pop(key, None)
+                quiet_deadlines.pop(key, None)
                 for runs in live.values():
                     runs.pop(key, None)
             elif event == "answer" and key != skip:
@@ -1018,18 +1044,33 @@ class MeterSession:
                             owner = next((run for run in active_runs if live[ancestor][run] != "service"),
                                          active_runs[0])
                             break
+                if owner is None and stalled is not None:
+                    def open_run(run):
+                        return run not in closed and run not in unavailable
+
+                    stalled_owner = None
+                    if label:
+                        if open_run(label):
+                            stalled_owner = label
+                    else:
+                        for ancestor in chains[stream]:
+                            open_runs = [run for run in reversed(live[ancestor]) if open_run(run)]
+                            if open_runs:
+                                stalled_owner = next((run for run in open_runs if live[ancestor][run] != "service"),
+                                                     open_runs[0])
+                                break
+                    if stalled_owner is not None:
+                        stalled[key] = stalled_owner
                 yield key, owner
 
-    def active_run(self, stream):
+    def active_runs(self, stream):
         chains = self.owner_chains()
         ancestors = chains.get(stream, [stream])
         explicit = self.state["bindings"]
-        label = next((run for ancestor in ancestors
-                      if (run := explicit.get(ancestor) or stream_run_marker(obj(self.streams.get(ancestor))))), None)
         live = defaultdict(dict)
         closed = set()
         unavailable = set()
-        for point, event, key in sorted(self.lifecycle()):
+        for point, event, key, _ in sorted(self.lifecycle()):
             owner_stream = point[1]
             if event == "start":
                 if key not in closed:
@@ -1043,13 +1084,28 @@ class MeterSession:
                 unavailable.discard(key)
                 for runs in live.values():
                     runs.pop(key, None)
-        if label:
-            return label if label not in closed and label not in unavailable else None
+        result = []
+        seen = set()
+
+        def add(run):
+            if run and run not in seen and run not in closed and run not in unavailable:
+                seen.add(run)
+                result.append(run)
+
         for ancestor in ancestors:
-            active_runs = [run for run in reversed(live[ancestor]) if run not in closed and run not in unavailable]
-            if active_runs:
-                return next((run for run in active_runs if live[ancestor][run] != "service"), active_runs[0])
-        return None
+            add(explicit.get(ancestor) or stream_run_marker(obj(self.streams.get(ancestor))))
+        for ancestor in ancestors:
+            open_runs = [run for run in reversed(live[ancestor]) if run not in closed and run not in unavailable]
+            for run in open_runs:
+                if live[ancestor][run] != "service":
+                    add(run)
+            for run in open_runs:
+                add(run)
+        return result
+
+    def active_run(self, stream):
+        runs = self.active_runs(stream)
+        return runs[0] if runs else None
 
     def snapshot(self, run, cutoff=None, skip=None, boundary_missing=False, copied=()):
         meta = self.runs[run]
@@ -1063,13 +1119,19 @@ class MeterSession:
             earliest = (date.fromisoformat(start_day) - timedelta(days=1)).isoformat()
         current = {}
         relevant = False
-        owners = dict(self.ownership(cutoff, skip))
+        stalled = {}
+        owners = dict(self.ownership(cutoff, skip, stalled=stalled))
         lost = (key for key, row in self.published.items() if key not in self.responses and row["run"] == run)
         for key in chain(self.responses, lost):
             owner = owners.get(key)
             previous = self.published.get(key)
             if not previous and key in copied:
                 continue
+            if owner is None and stalled.get(key) == run:
+                complete = False
+                relevant = True
+                if not previous or previous["run"] != run:
+                    continue
             row = self.responses.get(key)
             if owner != run and (not previous or previous["run"] != run):
                 continue
@@ -1225,24 +1287,86 @@ class MeterSession:
             rebuilt.append(row)
         return rebuilt
 
-    def run_start_timestamp(self, run):
+    def run_start_call(self, run):
         meta = self.runs.get(run) or {}
         if meta.get("continued") or meta.get("reused"):
             return None
         server = meta.get("server")
-        starts = [call["point"][0] for call in self.calls.values()
+        starts = [call for call in self.calls.values()
                   if call.get("operation") == "start" and call.get("run") == run
                   and call.get("result", {}).get("ok")
                   and (not server or call.get("server") == server)]
-        return min(starts) if starts else None
+        return min(starts, key=lambda call: call["point"]) if starts else None
+
+    def run_start_timestamp(self, run):
+        call = self.run_start_call(run)
+        return call["point"][0] if call else None
 
     def is_retroactive(self, run, current):
-        start_ts = self.run_start_timestamp(run)
-        if not start_ts:
+        start_call = self.run_start_call(run)
+        if not start_call:
             return False
-        for key in current:
-            row = self.responses.get(key)
-            if row and row["last"][0] < start_ts:
+        start_point = start_call["point"]
+        start_ts, start_stream = start_point[0], start_point[1]
+        # 1. Subagent explicitly bound later via `bind` with responses before run_start.
+        explicit = self.state["bindings"]
+        if any(bound == run for bound in explicit.values()):
+            chains = self.owner_chains()
+            for key in current:
+                row = self.responses.get(key)
+                if not row or row["last"][0] >= start_ts:
+                    continue
+                stream = row["last"][1]
+                if any(explicit.get(ancestor) == run for ancestor in chains.get(stream, (stream,))):
+                    return True
+        # 2. Pre-run_start work in start_stream exceeding the preparation grace window.
+        meta = self.runs.get(run) or {}
+        owners = dict(self.ownership(start_point, None))
+        boundary_ts = None
+        for point, event, key, _ in self.lifecycle():
+            if point >= start_point:
+                continue
+            if point[1] == start_stream and key != run and event in ("start", "close"):
+                if boundary_ts is None or point[0] > boundary_ts:
+                    boundary_ts = point[0]
+        for call in self.calls.values():
+            if (call.get("operation") == "start" and call.get("result", {}).get("ok")
+                    and call.get("run") != run and call["point"][1] == start_stream
+                    and call["point"] < start_point):
+                if boundary_ts is None or call["point"][0] > boundary_ts:
+                    boundary_ts = call["point"][0]
+        for key, owner in owners.items():
+            if owner not in (None, run):
+                row = self.responses.get(key)
+                if row and row["last"][1] == start_stream and row["last"][0] < start_ts:
+                    if boundary_ts is None or row["last"][0] > boundary_ts:
+                        boundary_ts = row["last"][0]
+        include_unowned = not meta.get("orchestrated")
+        earliest_owned_ts = None
+        unowned_epochs = []
+        for key, row in self.responses.items():
+            if row["last"][1] != start_stream or row["last"][0] >= start_ts:
+                continue
+            if boundary_ts is not None and row["first"][0] <= boundary_ts:
+                continue
+            owner = owners.get(key)
+            if owner == run:
+                if earliest_owned_ts is None or row["first"][0] < earliest_owned_ts:
+                    earliest_owned_ts = row["first"][0]
+            elif include_unowned and owner is None:
+                unowned_epochs.append(datetime.fromisoformat(row["first"][0]).timestamp())
+        start_epoch = datetime.fromisoformat(start_ts).timestamp()
+        if earliest_owned_ts is not None:
+            earliest_owned_epoch = datetime.fromisoformat(earliest_owned_ts).timestamp()
+            if start_epoch - earliest_owned_epoch > RETROACTIVE_GRACE_SECONDS:
+                return True
+        if unowned_epochs:
+            points = sorted(unowned_epochs) + [start_epoch]
+            active_unowned = sum(
+                b - a for a, b in zip(points, points[1:])
+                if b - a <= RETROACTIVE_GRACE_SECONDS
+            )
+            if active_unowned > RETROACTIVE_GRACE_SECONDS:
                 return True
         return False
 
@@ -1477,7 +1601,7 @@ class ClaudeSession(MeterSession):
 
 
 class ExternalSession(MeterSession):
-    state_version = 5
+    state_version = 6
     start_at_result = True
 
     def valid_state(self, state):
@@ -1742,12 +1866,15 @@ class CodexSession(ExternalSession):
     def delegate(self, run, start):
         self.state.setdefault("delegations", {})[start] = dict(run=run, offset=self.streams[""]["offset"])
 
-    def ownership(self, cutoff, skip):
+    def ownership(self, cutoff, skip, stalled=None):
         windows = sorted(obj(self.state.get("delegations")).items(), reverse=True)
-        for key, owner in super().ownership(cutoff, skip):
+        for key, owner in super().ownership(cutoff, skip, stalled=stalled):
             when, _, offset, _ = self.responses[key]["first"]
-            yield key, next((span["run"] for start, span in windows
+            assigned = next((span["run"] for start, span in windows
                              if when >= start and offset < span["offset"]), owner)
+            if assigned is not None and stalled is not None:
+                stalled.pop(key, None)
+            yield key, assigned
 
 
 class AntigravitySession(ExternalSession):
@@ -2022,35 +2149,42 @@ def send_hook_heartbeat(event):
     if not streams:
         return None
     now = time.time()
-    run = None
+    due_runs = []
     with locked_session(session_raw, transcript, "claude-code") as meter:
         meter.scan()
         stream = next((key for key in streams if key in meter.streams), streams[0])
-        candidate = meter.active_run(stream)
-        if not candidate or not hook_heartbeat_due(candidate, now):
-            if not candidate and not meter.runs and not meter.state["bindings"] and not any(
+        candidates = meter.active_runs(stream)
+        due_runs = [run for run in candidates if hook_heartbeat_due(run, now)][:HOOK_HEARTBEAT_BATCH]
+        if not due_runs:
+            if not candidates and not meter.runs and not meter.state["bindings"] and not any(
                     stream_run_marker(s) for s in meter.streams.values()):
                 meter.skip_persist = True
             return None
-        record_hook_heartbeat(candidate, now=now)
-        run = candidate
-    try:
-        result = mcp_tool(credentials, "run_progress", {"run_id": run, "note": ""}, timeout=HOOK_HEARTBEAT_TIMEOUT)
-    except MeterError as error:
-        code = str(error)
-        if code in CLOSED_ERRORS:
-            record_hook_heartbeat(run, now=now, closed=True)
-        log_meter(code)
-    except Exception:
-        log_meter("hook_heartbeat_failed")
-    else:
-        accepted = accepted_result("progress", run, result)
-        if not accepted:
-            log_meter("mcp_rejected")
-        elif accepted.get("error") in CLOSED_ERRORS:
-            record_hook_heartbeat(run, now=now, closed=True)
-        elif accepted.get("ok"):
-            record_hook_heartbeat(run, now=now, confirmed_at=utc_now().isoformat(timespec="microseconds"))
+        for run in due_runs:
+            record_hook_heartbeat(run, now=now)
+    started = time.monotonic()
+    for index, run in enumerate(due_runs):
+        if index and time.monotonic() - started >= HOOK_HEARTBEAT_BUDGET:
+            break
+        try:
+            result = mcp_tool(credentials, "run_progress", {"run_id": run, "note": ""}, timeout=HOOK_HEARTBEAT_TIMEOUT)
+        except MeterError as error:
+            code = str(error)
+            if code in CLOSED_ERRORS:
+                record_hook_heartbeat(run, now=now, closed=True)
+            log_meter(code)
+            if code == "mcp_unavailable":
+                break
+        except Exception:
+            log_meter("hook_heartbeat_failed")
+        else:
+            accepted = accepted_result("progress", run, result)
+            if not accepted:
+                log_meter("mcp_rejected")
+            elif accepted.get("error") in CLOSED_ERRORS:
+                record_hook_heartbeat(run, now=now, closed=True)
+            elif accepted.get("ok"):
+                record_hook_heartbeat(run, now=now, confirmed_at=utc_now().isoformat(timespec="microseconds"))
     return None
 
 

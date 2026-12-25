@@ -611,7 +611,7 @@ def read_codex_receipts(run):
                 line = normalized_line(raw, source)
                 if line is not None and "requests" in line:
                     unique[tuple(line[field] for field in LINE_FIELDS)] = line
-        yield unique.values(), data.get("complete", data.get("usage_complete")) is True
+        yield unique.values(), data.get("complete", data.get("usage_complete")) is True, data.get("retroactive") is True
 
 
 def usage_receipt(path):
@@ -1225,6 +1225,27 @@ class MeterSession:
             rebuilt.append(row)
         return rebuilt
 
+    def run_start_timestamp(self, run):
+        meta = self.runs.get(run) or {}
+        if meta.get("continued") or meta.get("reused"):
+            return None
+        server = meta.get("server")
+        starts = [call["point"][0] for call in self.calls.values()
+                  if call.get("operation") == "start" and call.get("run") == run
+                  and call.get("result", {}).get("ok")
+                  and (not server or call.get("server") == server)]
+        return min(starts) if starts else None
+
+    def is_retroactive(self, run, current):
+        start_ts = self.run_start_timestamp(run)
+        if not start_ts:
+            return False
+        for key in current:
+            row = self.responses.get(key)
+            if row and row["last"][0] < start_ts:
+                return True
+        return False
+
     def report_payload(self, run, operation, *, foreign_lines=(), codex_receipts=(), force_partial=False,
                        reconcile=False, repeat_floor=False, sent_keys=(), copied=(), **bounds):
         if operation in CLOSE:
@@ -1232,12 +1253,16 @@ class MeterSession:
         elif operation == "report_usage":
             repeat_floor = True
         codex_receipts = list(codex_receipts)
-        force_partial = force_partial or any(not complete for _, complete in codex_receipts)
+        force_partial = force_partial or any(not entry[1] for entry in codex_receipts)
+        codex_retroactive = any(len(entry) > 2 and entry[2] for entry in codex_receipts)
         partial = {"usage_complete": False} if operation != "report_usage" else None
         limit = MAX_LINES - len(foreign_lines)
         if limit <= 0:
             return partial if force_partial else None
         lines, complete, current, relevant = self.snapshot(run, copied=copied, **bounds)
+        retroactive = self.is_retroactive(run, current) or codex_retroactive
+        if retroactive and partial is not None:
+            partial = dict(partial, retroactive=True)
         complete = complete and not force_partial
         meta = self.runs[run]
         confirmed, legacy, unconfirmed = self.confirmed_usage(run)
@@ -1254,7 +1279,10 @@ class MeterSession:
             if any(totals[counter] < max(floor.get(counter, 0), legacy.get(counter, 0)) for counter in COUNTERS):
                 return partial if force_partial else None
             self.remember_published(current, lines)
-            return dict(totals, usage_complete=complete)
+            payload = dict(totals, usage_complete=complete)
+            if retroactive:
+                payload["retroactive"] = True
+            return payload
 
         sent = defaultdict(lambda: [0] * len(LINE_COUNTERS))
         for row in previous:
@@ -1292,7 +1320,7 @@ class MeterSession:
             key, counts = parsed
             supplied.add(key)
             totals[key] = merge_counts(totals.get(key), counts)
-        for row in chain.from_iterable(rows for rows, _ in codex_receipts):
+        for row in chain.from_iterable(entry[0] for entry in codex_receipts):
             key = line_key(*(row[field] for field in LINE_FIELDS))
             if key not in supplied:
                 candidate(row, key)
@@ -1305,8 +1333,11 @@ class MeterSession:
         meter = self.adapter
         if self.adapter == "claude-code" and bounds:
             meter = "claude-code-hook" if any(row["source"] == self.source for row in batch) else "codex"
-        return dict(usage_lines=batch, usage_meter=f"kootok-meter/{METER_VERSION} {meter}",
-                    usage_complete=complete and len(candidates) <= limit)
+        payload = dict(usage_lines=batch, usage_meter=f"kootok-meter/{METER_VERSION} {meter}",
+                       usage_complete=complete and len(candidates) <= limit)
+        if retroactive:
+            payload["retroactive"] = True
+        return payload
 
     def receipt(self, run, payload):
         """The CLI receipt contains checksums only for processed prefixes."""
@@ -1512,8 +1543,11 @@ class ExternalSession(MeterSession):
         if rows:
             self.remember_published(current, rows)
         complete = bool(rows) and complete and not force_partial
-        return dict(complete=complete, usage_complete=complete, usage_lines=rows,
-                    usage_meter=f"kootok-meter/{METER_VERSION} {self.adapter}")
+        receipt = dict(complete=complete, usage_complete=complete, usage_lines=rows,
+                       usage_meter=f"kootok-meter/{METER_VERSION} {self.adapter}")
+        if self.is_retroactive(run, current):
+            receipt["retroactive"] = True
+        return receipt
 
 
 def json_value(value):
@@ -1827,7 +1861,7 @@ def direct_usage_payload(meter, run, operation, bounds):
     payload = meter.report_payload(run, operation, codex_receipts=read_codex_receipts(run), **bounds)
     if operation == "progress" and not obj(payload).get("usage_lines"):
         return None
-    if operation not in CLOSE or payload != {"usage_complete": False}:
+    if operation not in CLOSE or "usage_lines" in obj(payload) or obj(payload).get("usage_complete") is not False:
         return payload
     # Without a row, progress does not mark the source as partial. Resend accepted values.
     confirmed, _, _ = meter.confirmed_usage(run)
@@ -1838,8 +1872,11 @@ def direct_usage_payload(meter, run, operation, bounds):
         row = dict(source=source, model=model, tier=tier, day=day, **dict(zip(COUNTERS, counts[1:])))
         if counts[0] is not None:
             row["requests"] = counts[0]
-        return dict(usage_lines=[row], usage_meter=f"kootok-meter/{METER_VERSION} claude-code-hook",
-                    usage_complete=False)
+        resent = dict(usage_lines=[row], usage_meter=f"kootok-meter/{METER_VERSION} claude-code-hook",
+                      usage_complete=False)
+        if obj(payload).get("retroactive"):
+            resent["retroactive"] = True
+        return resent
     log_meter("auto_partial_unreported")
     return None
 
@@ -2134,7 +2171,7 @@ def handle_hook(event):
             if not payload and supplied == original:
                 return None
             payload = payload or {}
-            if payload.keys() - {"usage_complete"} or supplied != original:
+            if payload.keys() - {"usage_complete", "retroactive"} or supplied != original:
                 updated = {key: value for key, value in args.items()
                            if not key.startswith("tokens_") and key != "cost_usd"}
             else:
